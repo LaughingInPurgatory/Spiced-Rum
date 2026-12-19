@@ -10,6 +10,9 @@ struct GraphicsOptionsView: View {
     @State private var direct3D9: Direct3D9Backend = .wine
     @State private var vulkan: VulkanBackend = .runtimeDefault
     @State private var openGL: OpenGLBackend = .wine
+    @State private var mach9D3D9: Mach9D3D9Backend = .mtld3d
+    @State private var mach9DXGI: Mach9DXGIBackend = .dxmt
+    @State private var mach9OpenGL: Mach9OpenGLBackend = .zink
 
     private var currentEntry: ShotglassEntry { store.entries.first(where: { $0.id == entry.id }) ?? entry }
     private var runtime: Runtime { currentEntry.shotglass.runtime }
@@ -55,7 +58,11 @@ struct GraphicsOptionsView: View {
     }
 
     var body: some View {
-        ScrollView {
+        Group {
+            if runtime.isMach9 {
+                ScrollView { mach9Options }
+            } else {
+                ScrollView {
         VStack(alignment: .leading, spacing: 18) {
             Text("Graphics · \(currentEntry.shotglass.name)").font(.title2.weight(.semibold))
             Text("Choose the renderer and which backend this shotglass uses for each Windows graphics API. Download, assign, and remove engine or graphics versions in Settings. Spiced-Rum checks engine support and blocks incompatible combinations.")
@@ -161,7 +168,88 @@ struct GraphicsOptionsView: View {
                 : savedVulkan
             openGL = currentEntry.shotglass.openGL ?? .wine
         }
-        }.frame(width: 650, height: 760)
+                }
+            }
+        }
+        .frame(width: 650, height: 760)
+    }
+
+    private var mach9Options: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Mach9 graphics · \(currentEntry.shotglass.name)").font(.title2.weight(.semibold))
+            Text("Mach9 uses its own bundled graphics stack and per-process compatibility rules. These choices apply to this shotglass; Mach9 may keep a specific built-in rule for apps that need it.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            GroupBox("Direct3D 9") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Backend", selection: $mach9D3D9) {
+                        ForEach(Mach9D3D9Backend.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Text("Mach9 includes mtld3d for Direct3D 9. WineD3D is the compatibility fallback.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(6)
+            }
+
+            GroupBox("Direct3D 10/11") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Backend", selection: $mach9DXGI) {
+                        ForEach(Mach9DXGIBackend.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Text("DXMT is Mach9's bundled Metal renderer. Choosing WineD3D switches the DXGI family to WineD3D and disables Mach9's Direct3D 12 path.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(6)
+            }
+
+            GroupBox("Direct3D 12") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(mach9DXGI == .dxmt ? "VKD3D-Proton · bundled" : "Unavailable with WineD3D", systemImage: mach9DXGI == .dxmt ? "checkmark.circle" : "minus.circle")
+                        .foregroundStyle(.secondary)
+                    Text(mach9DXGI == .dxmt
+                         ? "Mach9 supplies VKD3D-Proton and its matching Vulkan path. No separate download or DXVK selection is needed."
+                         : "Mach9 routes the DXGI family through WineD3D in this mode, so D3D12 cannot be enabled at the same time.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            GroupBox("Vulkan") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("KosmicKrisp · bundled and selected by Mach9", systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                    Text("Mach9's Vulkan driver supports its bundled Direct3D and Zink paths. MoltenVK and other engine graphics downloads do not apply to this runtime.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            }
+
+            GroupBox("OpenGL") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Backend", selection: $mach9OpenGL) {
+                        ForEach(Mach9OpenGLBackend.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Text("Zink uses Mach9's bundled KosmicKrisp Vulkan driver. Apple OpenGL is the fallback for apps that do not work with Zink.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(6)
+            }
+
+            VStack(alignment: .trailing, spacing: 8) {
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Save Mach9 graphics") {
+                        store.changeMach9GraphicsSettings(
+                            currentEntry, d3d9: mach9D3D9, dxgi: mach9DXGI, openGL: mach9OpenGL
+                        )
+                        dismiss()
+                    }.buttonStyle(PrimaryButtonStyle())
+                        .disabled(store.busy.contains(entry.id) || store.setupBusy)
+                }
+            }
+        }
+        .padding(26)
+        .onAppear {
+            mach9D3D9 = currentEntry.shotglass.mach9D3D9 ?? .mtld3d
+            mach9DXGI = currentEntry.shotglass.mach9DXGI ?? .dxmt
+            mach9OpenGL = currentEntry.shotglass.mach9OpenGL ?? .zink
+        }
     }
 
     private func package(_ source: GraphicsRuntimeSource, _ selected: URL?) -> URL? {
@@ -218,7 +306,7 @@ struct GraphicsRuntimeVersionView: View {
                                     Menu("Assign to shotglass") {
                                         ForEach(store.entries) { entry in
                                             Button(entry.shotglass.name) { store.selectGraphicsRuntime(package, for: entry) }
-                                                .disabled(uses(package, in: entry) || store.setupBusy)
+                                                .disabled(uses(package, in: entry) || !canAssign(package, to: entry) || store.setupBusy)
                                         }
                                     }.disabled(store.setupBusy)
                                 }
@@ -337,5 +425,16 @@ struct GraphicsRuntimeVersionView: View {
             self.error = error.localizedDescription
         }
         loading = false
+    }
+
+    private func canAssign(_ package: GraphicsRuntimePackage, to entry: ShotglassEntry) -> Bool {
+        switch package.source {
+        case .mtld3d:
+            return ShotglassGraphics.canUse(.mtld3d, package: package.folder, runtime: entry.shotglass.runtime)
+        case .zink:
+            return ShotglassGraphics.canUse(.zink, package: package.folder, runtime: entry.shotglass.runtime)
+        default:
+            return false
+        }
     }
 }

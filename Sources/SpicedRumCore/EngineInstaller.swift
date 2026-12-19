@@ -19,6 +19,7 @@ public struct EngineAsset: Decodable, Identifiable, Hashable {
         switch feed {
         case .whisky: return releaseName ?? releaseTag ?? name
         case .barrelWine: return releaseTag?.replacingOccurrences(of: "wine-cx-", with: "CrossOver ") ?? name
+        case .mach9: return "Mach9 " + (releaseTag ?? releaseName ?? name)
         case .heroicGPTK: return releaseName ?? releaseTag ?? name
         case .wineCrossover: return "Wine-Crossover " + (releaseTag ?? releaseName ?? name)
         default: return name
@@ -29,6 +30,7 @@ public struct EngineAsset: Decodable, Identifiable, Hashable {
         if feed == .barrelWine {
             return "Barrel Wine · " + (releaseTag?.replacingOccurrences(of: "wine-cx-", with: "CrossOver ") ?? name)
         }
+        if feed == .mach9 { return "Mach9 · " + (releaseTag ?? name.replacingOccurrences(of: "wine-", with: "").replacingOccurrences(of: "-macos-arm64.tar.xz", with: "")) }
         if feed == .heroicGPTK { return "GPTK · Heroic " + (releaseTag ?? name) }
         if feed == .wineCrossover { return "Wine-Crossover · Heroic " + (releaseTag ?? name) }
         guard feed == .whisky else {
@@ -155,6 +157,7 @@ public enum EngineFeed: String, CaseIterable, Identifiable {
     case sikarugir = "Sikarugir engines"
     case whisky = "Whisky community Wine Libraries"
     case barrelWine = "Barrel Wine · CrossOver"
+    case mach9 = "Mach9 · native ARM64 + FEX"
     public var id: String { rawValue }
     public var repository: String {
         switch self {
@@ -164,6 +167,7 @@ public enum EngineFeed: String, CaseIterable, Identifiable {
         case .sikarugir: return "Sikarugir-App/Engines"
         case .whisky: return "frankea/Whisky"
         case .barrelWine: return "MrTuNNe/Barrel"
+        case .mach9: return "athei/mach9"
         }
     }
 }
@@ -783,6 +787,7 @@ public enum EngineInstaller {
                 asset.releaseTag = release.tag_name
                 asset.releaseName = release.name
                 asset.releaseNotes = release.body
+                if feed == .mach9 { asset.releaseRepository = feed.repository }
                 if feed == .whisky, !asset.verifiedDownload {
                     asset.digest = publisherChecksum(in: release.body, for: asset.name)
                 }
@@ -800,6 +805,7 @@ public enum EngineInstaller {
             switch feed {
             case .whisky: feedArchive = name.contains("libraries") && name.hasSuffix(".tar.gz")
             case .barrelWine: feedArchive = isBarrelWineAsset($0)
+            case .mach9: feedArchive = isMach9Asset($0)
             case .heroicGPTK: feedArchive = isHeroicGPTKAsset($0)
             case .wineCrossover: feedArchive = isHeroicWineCrossoverAsset($0)
             default: feedArchive = supportedArchive
@@ -811,6 +817,10 @@ public enum EngineInstaller {
             return $0.name.compare($1.name, options: .numeric) == .orderedDescending
         }
         return EngineReleasePage(assets: newestFirst, nextPage: link?.contains("rel=\"next\"") == true ? page + 1 : nil)
+    }
+
+    static func isMach9Asset(_ asset: EngineAsset) -> Bool {
+        asset.name.range(of: #"^wine-v[0-9]+(?:\.[0-9]+)*-macos-arm64\.tar\.xz$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     static func publisherChecksum(in releaseNotes: String?, for assetName: String) -> String? {
@@ -1129,6 +1139,9 @@ public enum EngineInstaller {
     }
 
     public static func install(_ asset: EngineAsset, feed: EngineFeed, into engines: URL, allowUnverified: Bool = false, update: @escaping @Sendable (String, Double?) -> Void) async throws -> Runtime {
+        if feed == .mach9 {
+            try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: Mach9RuntimeSupport.minimumMacOS(for: asset.releaseNotes))
+        }
         var evaluation: GPTKEvaluationEnvironment?
         if feed == .whisky, asset.requiresAppleGPTKPayload {
             guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15 else {
@@ -1155,6 +1168,12 @@ public enum EngineInstaller {
                                        evaluation: GPTKEvaluationEnvironment?, update: @escaping @Sendable (String, Double?) -> Void) async throws -> Runtime {
         if feed == .whisky, ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 15 {
             throw RumError.message("Whisky community Wine Libraries require macOS 15 or later. This runtime has not been downloaded.")
+        }
+        if feed == .mach9 {
+            try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: Mach9RuntimeSupport.minimumMacOS(for: asset.releaseNotes))
+            guard Self.isMach9Asset(asset), asset.verifiedDownload else {
+                throw RumError.message("Spiced-Rum only installs Mach9's macOS ARM64 runtime archive when GitHub provides a SHA-256 digest. This asset cannot be verified and was not installed.")
+            }
         }
         guard !asset.requiresSikarugirLauncher else {
             throw RumError.message("Sikarugir Wine 11 requires the publisher's launcher, which Spiced-Rum does not yet integrate. Use this build in Sikarugir itself. Within Spiced-Rum, choose Wine Staging or a compatible older Sikarugir version.")
@@ -1184,19 +1203,33 @@ public enum EngineInstaller {
         let calculatedDigest = try checksum(archive)
         let content = staging.appendingPathComponent("content", isDirectory: true)
         update("Unpacking engine…", nil); try await unpack(archive, into: content)
-        // Some Wineskin-era engines have one inner wine archive.
-        if (try? findWine(in: content)) == nil {
-            let files = fm.enumerator(at: content, includingPropertiesForKeys: nil)
-            var inner: [URL] = []
-            while let file = files?.nextObject() as? URL {
-                if ["wine.tar.xz", "wine.tar.gz"].contains(file.lastPathComponent) { inner.append(file) }
+        let wine: URL
+        let engineTree: URL
+        if feed == .mach9 {
+            engineTree = try Mach9RuntimeSupport.findRuntime(in: content)
+            wine = engineTree.appendingPathComponent("bin/wine")
+        } else {
+            // Some Wineskin-era engines have one inner wine archive.
+            if (try? findWine(in: content)) == nil {
+                let files = fm.enumerator(at: content, includingPropertiesForKeys: nil)
+                var inner: [URL] = []
+                while let file = files?.nextObject() as? URL {
+                    if ["wine.tar.xz", "wine.tar.gz"].contains(file.lastPathComponent) { inner.append(file) }
+                }
+                if inner.count == 1 { try await unpack(inner[0], into: inner[0].deletingLastPathComponent()) }
             }
-            if inner.count == 1 { try await unpack(inner[0], into: inner[0].deletingLastPathComponent()) }
+            wine = try findWine(in: content)
+            engineTree = content
         }
-        let wine = try findWine(in: content)
         try Task.checkCancellation()
+        if feed == .mach9 {
+            update("Checking Mach9's signed loader and bundled graphics…", nil)
+            try await Mach9RuntimeSupport.validateRuntimeTree(at: engineTree)
+        }
         update("Checking macOS Wine…", nil)
-        var runtime = Runtime(name: asset.installedName(in: feed), executable: wine, useRosetta: true, d3dMetal: false, version: "")
+        var runtime = Runtime(name: asset.installedName(in: feed), executable: wine, useRosetta: feed != .mach9, d3dMetal: false, version: "")
+        runtime.mach9 = feed == .mach9
+        if feed == .mach9 { runtime.mach9MinimumMacOS = Mach9RuntimeSupport.minimumMacOS(for: asset.releaseNotes) }
         if feed == .heroicGPTK {
             let wineRoot = wine.deletingLastPathComponent().deletingLastPathComponent()
             guard RuntimeDiscovery.hasD3DMetal(in: wineRoot) else {
@@ -1218,12 +1251,16 @@ public enum EngineInstaller {
         catch { throw RumError.message("The extracted engine could not start.\n\(error.localizedDescription)") }
         try Task.checkCancellation()
         let destination = engines.appendingPathComponent(runtime.id.uuidString, isDirectory: true)
-        let relative = try relativeExecutablePath(in: content, executable: runtime.executable)
+        let relative = try relativeExecutablePath(in: engineTree, executable: runtime.executable)
         do {
-            do { try fm.moveItem(at: content, to: destination) }
+            do { try fm.moveItem(at: engineTree, to: destination) }
             catch { throw RumError.message("Cannot place the extracted engine in its installation folder.\n\(error.localizedDescription)") }
             runtime.executable = destination.appendingPathComponent(relative)
             runtime.managedRoot = destination
+            if feed == .mach9 {
+                update("Rechecking Mach9's signed loader after installation…", nil)
+                try await Mach9RuntimeSupport.validateRuntimeTree(at: destination)
+            }
             if feed == .barrelWine {
                 let hasTemplate = (try? FileManager.default.contentsOfDirectory(at: destination.appendingPathComponent("support"), includingPropertiesForKeys: nil)
                     .contains { $0.pathExtension == "app" && $0.lastPathComponent.hasPrefix("Template-") }) == true
@@ -1242,8 +1279,12 @@ public enum EngineInstaller {
             }
             // Verify again after relocation; some engines contain absolute paths.
             runtime.version = try await Wine.probe(runtime)
-            update("Preparing video playback and H.264 codecs…", nil)
-            try await MediaSupport.prepare(runtime)
+            if feed == .mach9 {
+                update("Keeping Mach9's bundled video and graphics support…", nil)
+            } else {
+                update("Preparing video playback and H.264 codecs…", nil)
+                try await MediaSupport.prepare(runtime)
+            }
             update("Testing Windows x64 setup (first run may take a minute)…", nil)
             try await checkX64(runtime, in: destination)
             struct Receipt: Encodable { let asset: EngineAsset; let sha256: String; let publisherChecksumVerified: Bool }

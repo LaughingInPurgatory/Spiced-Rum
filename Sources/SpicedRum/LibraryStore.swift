@@ -348,7 +348,7 @@ final class LibraryStore: ObservableObject {
         Task {
             defer { setupBusy = false }
             do {
-                if !(await SystemSetup.rosettaAvailable()) {
+                if feed != .mach9, !(await SystemSetup.rosettaAvailable()) {
                     throw RumError.message("This engine needs Rosetta 2 to translate Intel code on your Mac. Choose Set up Rosetta in Runtimes & setup, review Apple's license, then retry the engine download.")
                 }
                 let runtime = try await EngineInstaller.install(asset, feed: feed, into: support.appendingPathComponent("Engines"), allowUnverified: allowUnverified) { message, progress in
@@ -362,6 +362,10 @@ final class LibraryStore: ObservableObject {
     }
 
     func installDXVK(_ asset: EngineAsset, applyingTo entry: ShotglassEntry? = nil, allowUnverified: Bool = false) {
+        if let entry, !EngineInstaller.supportsMacOSDXVK(entry.shotglass.runtime) {
+            error = "This shotglass engine does not support Spiced-Rum's separate DXVK packages."
+            return
+        }
         manageDXVK(shotglassID: entry?.id) {
             try await EngineInstaller.installDXVKPackage(asset, in: self.dxvkDirectory, allowUnverified: allowUnverified) { message, progress in
                 Task { @MainActor in self.setupMessage = message; self.setupProgress = progress }
@@ -1186,6 +1190,28 @@ final class LibraryStore: ObservableObject {
                 direct3D12: direct3D12, direct3D12Package: direct3D12Package, dxgiPackage: dxgiPackage,
                 vulkan: vulkan, openGL: openGL, openGLPackage: openGLPackage
             )
+            await MainActor.run { self.replaceEntry(updated) }
+        }
+    }
+
+    func changeMach9GraphicsSettings(_ entry: ShotglassEntry,
+                                    d3d9: Mach9D3D9Backend,
+                                    dxgi: Mach9DXGIBackend,
+                                    openGL: Mach9OpenGLBackend) {
+        guard entry.shotglass.runtime.isMach9 else {
+            error = "Mach9 graphics options are only available for a Mach9 shotglass."
+            return
+        }
+        perform(entry, message: "Saving Mach9 graphics choices and restarting this shotglass…", successMessage: "Mach9 graphics options saved.") {
+            var updated = entry
+            updated.shotglass.mach9D3D9 = d3d9
+            updated.shotglass.mach9DXGI = dxgi
+            updated.shotglass.mach9OpenGL = openGL
+            guard updated.shotglass.mach9D3D9 != entry.shotglass.mach9D3D9
+                    || updated.shotglass.mach9DXGI != entry.shotglass.mach9DXGI
+                    || updated.shotglass.mach9OpenGL != entry.shotglass.mach9OpenGL else { return }
+            if entry.shotglass.initialized { try await Wine.stopServer(entry) }
+            try updated.shotglass.save(in: updated.folder)
             await MainActor.run { self.replaceEntry(updated) }
         }
     }

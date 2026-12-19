@@ -277,7 +277,7 @@ struct ShotglassDetail: View {
             }
             HStack(spacing: 16) {
                 Label(entry.shotglass.runtime.name, systemImage: "cpu")
-                Label(entry.shotglass.graphics.rawValue, systemImage: "display")
+                Label(entry.shotglass.runtime.isMach9 ? "Mach9 · per-API graphics" : entry.shotglass.graphics.rawValue, systemImage: "display")
                 Label("Windows x64", systemImage: "gamecontroller")
             }
             .font(.caption).foregroundStyle(.secondary)

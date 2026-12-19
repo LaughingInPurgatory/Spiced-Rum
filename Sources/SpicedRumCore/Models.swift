@@ -34,6 +34,27 @@ public enum OpenGLBackend: String, Codable, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
+public enum Mach9D3D9Backend: String, Codable, CaseIterable, Identifiable {
+    case mtld3d = "mtld3d · Metal"
+    case wineD3D = "WineD3D"
+    public var id: String { rawValue }
+    var compatDBValue: String { self == .mtld3d ? "mtld3d" : "wined3d" }
+}
+
+public enum Mach9DXGIBackend: String, Codable, CaseIterable, Identifiable {
+    case dxmt = "DXMT · Metal"
+    case wineD3D = "WineD3D"
+    public var id: String { rawValue }
+    var compatDBValue: String { self == .dxmt ? "dxmt" : "wined3d" }
+}
+
+public enum Mach9OpenGLBackend: String, Codable, CaseIterable, Identifiable {
+    case zink = "Zink · KosmicKrisp Vulkan"
+    case apple = "Apple OpenGL"
+    public var id: String { rawValue }
+    var compatDBValue: String { self == .zink ? "egl" : "cgl" }
+}
+
 public struct Runtime: Codable, Identifiable, Hashable {
     public var id = UUID()
     public var name: String
@@ -46,6 +67,11 @@ public struct Runtime: Codable, Identifiable, Hashable {
     public var dxmtPackage: URL?
     public var managedRoot: URL?
     public var gptkVersion: String? = nil
+    /// Marks the signed, native-ARM64 Mach9 runtime. Optional for old catalogs.
+    public var mach9: Bool? = nil
+    /// The release-specific macOS floor, which can be higher than Mach9's original 26.4 floor.
+    public var mach9MinimumMacOS: String? = nil
+    public var isMach9: Bool { mach9 == true }
     public var defaultGraphics: Graphics { dxmt ? .dxmt : d3dMetal ? .metal : .wine }
     public init(name: String, executable: URL, useRosetta: Bool, d3dMetal: Bool, dxmt: Bool = false, version: String) {
         self.name = name; self.executable = executable; self.useRosetta = useRosetta
@@ -131,6 +157,10 @@ public struct Shotglass: Codable, Identifiable {
     public var direct3D12: Direct3D12Backend? = nil
     public var vulkan: VulkanBackend? = nil
     public var openGL: OpenGLBackend? = nil
+    /// Mach9's compatibility database choices are separate from generic Wine backends.
+    public var mach9D3D9: Mach9D3D9Backend? = nil
+    public var mach9DXGI: Mach9DXGIBackend? = nil
+    public var mach9OpenGL: Mach9OpenGLBackend? = nil
     public var mtld3dPackage: URL? = nil
     public var vkd3dProtonPackage: URL? = nil
     public var dxgiPackage: URL? = nil

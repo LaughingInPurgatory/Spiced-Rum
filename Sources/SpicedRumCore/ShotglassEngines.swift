@@ -150,6 +150,9 @@ public enum ShotglassEngines {
         restored.shotglass.direct3D12 = backup.shotglass.direct3D12
         restored.shotglass.vulkan = backup.shotglass.vulkan
         restored.shotglass.openGL = backup.shotglass.openGL
+        restored.shotglass.mach9D3D9 = backup.shotglass.mach9D3D9
+        restored.shotglass.mach9DXGI = backup.shotglass.mach9DXGI
+        restored.shotglass.mach9OpenGL = backup.shotglass.mach9OpenGL
         restored.shotglass.mtld3dPackage = backup.shotglass.mtld3dPackage
         restored.shotglass.vkd3dProtonPackage = backup.shotglass.vkd3dProtonPackage
         restored.shotglass.dxgiPackage = backup.shotglass.dxgiPackage
@@ -213,8 +216,19 @@ public enum ShotglassEngines {
             if entry.shotglass.direct3D9 == .mtld3d { try Wine.removeMTLD3D(from: entry.prefix) }
             if entry.shotglass.direct3D12 == .vkd3dProton { try Wine.removeVKD3DProton(from: entry.prefix) }
             if entry.shotglass.openGL == .zink { try Wine.removeZink(from: entry.prefix) }
-            status("Updating the Windows environment and graphics…")
-            let ready = try await Wine.initialize(changed, dxvk: runtime.dxvkPackage, updating: entry.shotglass.initialized)
+            let mach9Upgrade = entry.shotglass.runtime.isMach9 && runtime.isMach9
+            let skipMach9WinebootUpdate = mach9Upgrade && !Mach9RuntimeSupport.requiresFullWinebootUpdate(for: entry.prefix)
+            status(skipMach9WinebootUpdate
+                   ? "Using Mach9's incremental Wine update…"
+                   : (runtime.isMach9 && entry.shotglass.initialized
+                      ? "Updating the Mach9 Windows environment; this can take several minutes…"
+                      : "Updating the Windows environment and graphics…"))
+            let ready = try await Wine.initialize(
+                changed,
+                dxvk: runtime.dxvkPackage,
+                updating: entry.shotglass.initialized,
+                skipWinebootUpdate: skipMach9WinebootUpdate
+            )
             try FileManager.default.removeItem(at: marker)
             return ready
         } catch {

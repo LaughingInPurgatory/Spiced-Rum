@@ -37,13 +37,18 @@ struct NewShotglassView: View {
                 Button("Download an engine…") { downloadEngine = true }
                 Button("Advanced import…") { addRuntime = true }
             }
-            Picker("Graphics", selection: $graphics) {
-                Text("Runtime default").tag(Graphics.wine)
-                if let runtime, EngineInstaller.supportsMacOSDXVK(runtime) || runtime.dxvkPackage != nil {
-                    Text("DXVK → MoltenVK → Metal").tag(Graphics.dxvk)
+            if runtime?.isMach9 == true {
+                Text("Mach9 includes its own graphics stack. Choose its Direct3D and OpenGL options after creating the shotglass.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Picker("Graphics", selection: $graphics) {
+                    Text("Runtime default").tag(Graphics.wine)
+                    if let runtime, EngineInstaller.supportsMacOSDXVK(runtime) || runtime.dxvkPackage != nil {
+                        Text("DXVK → MoltenVK → Metal").tag(Graphics.dxvk)
+                    }
+                    if runtime?.d3dMetal == true { Text("D3DMetal → Metal (DirectX 11/12)").tag(Graphics.metal) }
+                    if runtime?.dxmt == true { Text("DXMT → Metal (DirectX 10/11)").tag(Graphics.dxmt) }
                 }
-                if runtime?.d3dMetal == true { Text("D3DMetal → Metal (DirectX 11/12)").tag(Graphics.metal) }
-                if runtime?.dxmt == true { Text("DXMT → Metal (DirectX 10/11)").tag(Graphics.dxmt) }
             }
             if graphics == .dxvk {
                 Text("Choose a macOS-compatible DXVK version for this shotglass. Its choice stays independent from other shotglasses using the same engine.").font(.caption).foregroundStyle(.secondary)

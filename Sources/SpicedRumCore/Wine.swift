@@ -16,7 +16,7 @@ public enum Wine {
     public static func environment(for entry: ShotglassEntry) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         // Do not inherit another Wine session's prefix or renderer overrides.
-        for key in ["WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINESERVER", "WINELOADER", "WINEDLLPATH_PREPEND", "WINEMSYNC", "DXVK_CONFIG_FILE", "DXVK_LOG_PATH", "GRAPHICS_BACKEND", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "GALLIUM_DRIVER"] { env.removeValue(forKey: key) }
+        for key in ["WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINESERVER", "WINELOADER", "WINEDLLPATH_PREPEND", "WINEMSYNC", "WINE_COMPATDB", "WINE_COMPATDB_FILE", "WINE_D3D_CONFIG", "DXVK_CONFIG_FILE", "DXVK_LOG_PATH", "GRAPHICS_BACKEND", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "GALLIUM_DRIVER", "MESA_KK_EXPERIMENTAL", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SCANNER", "GST_PLUGIN_SCANNER_1_0", "GST_REGISTRY", "GST_REGISTRY_1_0"] { env.removeValue(forKey: key) }
         env["WINEPREFIX"] = entry.prefix.path
         let runtime = entry.shotglass.runtime
         let engine = runtime.executable.deletingLastPathComponent().deletingLastPathComponent()
@@ -31,6 +31,20 @@ public enum Wine {
         }
         if let framework = MediaSupport.framework(for: entry.shotglass.runtime) {
             env.merge(MediaSupport.environment(framework: framework, registry: entry.folder.appendingPathComponent("gstreamer-registry-x86_64-v1.bin"))) { _, new in new }
+        }
+        if runtime.isMach9 {
+            if let root = runtime.managedRoot {
+                if let manifest = Mach9RuntimeSupport.vulkanManifest(in: root) {
+                    env["VK_DRIVER_FILES"] = manifest.path
+                    env["VK_ICD_FILENAMES"] = manifest.path
+                }
+                env.merge(Mach9RuntimeSupport.gstreamerEnvironment(for: entry, root: root)) { _, new in new }
+            }
+            env["WINEMSYNC"] = "1"
+            if let rules = Mach9RuntimeSupport.compatibilityDatabase(for: entry.shotglass) {
+                env["WINE_COMPATDB"] = rules
+            }
+            return env
         }
         switch entry.shotglass.graphics {
         case .wine: break
@@ -87,7 +101,16 @@ public enum Wine {
 
     public static func execute(runtime: Runtime, arguments: [String], environment: [String: String], directory: URL, log: URL, timeout: TimeInterval? = nil) async throws {
         try checkExecutable(runtime.executable)
-        try await MediaSupport.prepare(runtime)
+        if runtime.isMach9 {
+            try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: runtime.mach9MinimumMacOS ?? Mach9RuntimeSupport.minimumMacOS)
+        }
+        if !runtime.isMach9 { try await MediaSupport.prepare(runtime) }
+        if runtime.isMach9 {
+            let root = runtime.managedRoot ?? Mach9RuntimeSupport.runtimeRoot(containing: runtime.executable)
+            guard Mach9RuntimeSupport.vulkanManifest(in: root) != nil else {
+                throw RumError.message("Mach9's bundled KosmicKrisp Vulkan manifest is missing. Reinstall this engine before running Windows apps.")
+            }
+        }
         var environment = environment
         if let framework = MediaSupport.framework(for: runtime) {
             let prefix = environment["WINEPREFIX"].map { URL(fileURLWithPath: $0) }
@@ -99,12 +122,25 @@ public enum Wine {
 
     public static func probe(_ runtime: Runtime) async throws -> String {
         try checkExecutable(runtime.executable)
+        if runtime.isMach9 {
+            try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: runtime.mach9MinimumMacOS ?? Mach9RuntimeSupport.minimumMacOS)
+        }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         // Probe has no access to an existing prefix. A runtime is still external code chosen by the user.
         let (binary, args) = command(runtime: runtime, arguments: ["--version"])
-        let environment = ["PATH": runtime.executable.deletingLastPathComponent().path + ":/usr/bin:/bin", "HOME": NSHomeDirectory(), "WINEPREFIX": folder.appendingPathComponent("prefix").path]
+        var environment = ["PATH": runtime.executable.deletingLastPathComponent().path + ":/usr/bin:/bin", "HOME": NSHomeDirectory(), "WINEPREFIX": folder.appendingPathComponent("prefix").path]
+        if runtime.isMach9 {
+            let root = runtime.managedRoot ?? Mach9RuntimeSupport.runtimeRoot(containing: runtime.executable)
+            let probe = ShotglassEntry(shotglass: Shotglass(name: "Mach9 runtime probe", runtime: runtime, graphics: .wine), folder: folder)
+            if let manifest = Mach9RuntimeSupport.vulkanManifest(in: root) {
+                environment["VK_DRIVER_FILES"] = manifest.path
+                environment["VK_ICD_FILENAMES"] = manifest.path
+            }
+            environment.merge(Mach9RuntimeSupport.gstreamerEnvironment(for: probe, root: root)) { _, new in new }
+            environment["WINEMSYNC"] = "1"
+        }
         let version = try await ProcessRunner.capture(binary, args, environment: environment, timeout: 60).trimmingCharacters(in: .whitespacesAndNewlines)
         guard version.lowercased().contains("wine"), version.count < 2000 else {
             let output = version.isEmpty ? "(The process produced no output.)" : String(version.prefix(1500))
@@ -113,7 +149,17 @@ public enum Wine {
         return version
     }
 
-    public static func initialize(_ entry: ShotglassEntry, dxvk: URL?, updating: Bool = false) async throws -> ShotglassEntry {
+    public static func initialize(_ entry: ShotglassEntry, dxvk: URL?, updating: Bool = false,
+                                  skipWinebootUpdate: Bool = false) async throws -> ShotglassEntry {
+        if entry.shotglass.runtime.isMach9,
+           (entry.shotglass.graphics != .wine
+            || entry.shotglass.direct3D9 == .mtld3d
+            || entry.shotglass.direct3D12 == .vkd3dProton
+            || entry.shotglass.openGL == .zink
+            || entry.shotglass.vulkan == .moltenVK
+            || entry.shotglass.vulkan == .legacyKosmicKrisp) {
+            throw RumError.message("Mach9 cannot use the generic Spiced-Rum graphics packages. Open this shotglass's Graphics panel and choose from Mach9's built-in backends.")
+        }
         if entry.shotglass.graphics == .metal && !entry.shotglass.runtime.d3dMetal {
             throw RumError.message("D3DMetal requires a runtime with D3DMetal already integrated.")
         }
@@ -148,14 +194,19 @@ public enum Wine {
         plain.shotglass.graphics = .wine
         plain.shotglass.direct3D9 = .wine; plain.shotglass.direct3D12 = .wine
         plain.shotglass.vulkan = .runtimeDefault; plain.shotglass.openGL = .wine
-        try await execute(runtime: entry.shotglass.runtime, arguments: ["wineboot", updating ? "--update" : "--init"], environment: environment(for: plain), directory: entry.folder, log: entry.log, timeout: 180)
-        // wineboot can return before setup children finish and the registry is flushed.
-        // Wait on this prefix's server, rather than checking half-written files.
-        let server = entry.shotglass.runtime.executable.deletingLastPathComponent().appendingPathComponent("wineserver")
-        if FileManager.default.isExecutableFile(atPath: server.path) {
-            var serverRuntime = entry.shotglass.runtime; serverRuntime.executable = server
-            let (binary, args) = command(runtime: serverRuntime, arguments: ["-w"])
-            try await ProcessRunner.run(binary, args, environment: environment(for: plain), directory: entry.folder, log: entry.log, label: "Waiting for Windows setup", timeout: 120)
+        if !skipWinebootUpdate {
+            let isLongMach9Update = entry.shotglass.runtime.isMach9 && updating
+            let winebootTimeout: TimeInterval = isLongMach9Update ? 600 : 180
+            let serverWaitTimeout: TimeInterval = isLongMach9Update ? 600 : 120
+            try await execute(runtime: entry.shotglass.runtime, arguments: ["wineboot", updating ? "--update" : "--init"], environment: environment(for: plain), directory: entry.folder, log: entry.log, timeout: winebootTimeout)
+            // wineboot can return before setup children finish and the registry is flushed.
+            // Wait on this prefix's server, rather than checking half-written files.
+            let server = entry.shotglass.runtime.executable.deletingLastPathComponent().appendingPathComponent("wineserver")
+            if FileManager.default.isExecutableFile(atPath: server.path) {
+                var serverRuntime = entry.shotglass.runtime; serverRuntime.executable = server
+                let (binary, args) = command(runtime: serverRuntime, arguments: ["-w"])
+                try await ProcessRunner.run(binary, args, environment: environment(for: plain), directory: entry.folder, log: entry.log, label: "Waiting for Windows setup", timeout: serverWaitTimeout)
+            }
         }
         guard FileManager.default.fileExists(atPath: entry.prefix.appendingPathComponent("system.reg").path),
               FileManager.default.fileExists(atPath: entry.prefix.appendingPathComponent("drive_c/windows/system32").path) else {

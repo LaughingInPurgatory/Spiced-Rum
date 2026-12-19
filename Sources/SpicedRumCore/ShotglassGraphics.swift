@@ -2,6 +2,7 @@ import Foundation
 
 public enum ShotglassGraphics {
     public static func choices(for runtime: Runtime) -> [Graphics] {
+        if runtime.isMach9 { return [.wine] }
         var choices: [Graphics] = [.wine]
         if runtime.dxvkPackage != nil && (try? Wine.validateDXVK(runtime.dxvkPackage)) != nil { choices.append(.dxvk) }
         if runtime.d3dMetal { choices.append(.metal) }
@@ -25,6 +26,7 @@ public enum ShotglassGraphics {
     }
 
     public static func canUse(_ backend: Direct3D9Backend, package: URL?, runtime: Runtime) -> Bool {
+        guard !runtime.isMach9 else { return false }
         switch backend {
         case .wine: return true
         case .mtld3d: return (try? Wine.validateMTLD3D(package)) != nil && (try? Wine.validateMTLD3DRuntime(runtime, package: package)) != nil
@@ -32,6 +34,7 @@ public enum ShotglassGraphics {
     }
 
     public static func canUse(_ backend: Direct3D12Backend, package: URL?, dxgiPackage: URL?, runtime: Runtime) -> Bool {
+        guard !runtime.isMach9 else { return false }
         switch backend {
         case .wine: return true
         case .vkd3dProton:
@@ -42,6 +45,7 @@ public enum ShotglassGraphics {
     }
 
     public static func canUse(_ backend: VulkanBackend, runtime: Runtime) -> Bool {
+        guard !runtime.isMach9 || backend == .runtimeDefault else { return false }
         switch backend {
         case .runtimeDefault: return true
         case .moltenVK: return EngineInstaller.supportsMoltenVK(runtime)
@@ -50,6 +54,7 @@ public enum ShotglassGraphics {
     }
 
     public static func canUse(_ backend: OpenGLBackend, package: URL?, runtime: Runtime) -> Bool {
+        guard !runtime.isMach9 else { return false }
         switch backend {
         case .wine: return true
         case .zink:
@@ -69,6 +74,9 @@ public enum ShotglassGraphics {
                                         vulkan: VulkanBackend,
                                         openGL: OpenGLBackend,
                                         openGLPackage: URL?) throws {
+        guard !entry.shotglass.runtime.isMach9 else {
+            throw RumError.message("Mach9 uses its own per-shotglass graphics settings. Open Graphics for this shotglass to choose its supported backends.")
+        }
         guard !entry.engineChangePending else {
             throw RumError.message("Restore the pending engine backup before changing graphics for this shotglass.")
         }
@@ -204,6 +212,9 @@ public enum ShotglassGraphics {
                                          vulkan: VulkanBackend,
                                          openGL: OpenGLBackend,
                                          openGLPackage: URL?) async throws -> ShotglassEntry {
+        guard !entry.shotglass.runtime.isMach9 else {
+            throw RumError.message("Generic graphics packages cannot be assigned to Mach9. Use Mach9's own per-shotglass graphics settings.")
+        }
         try validateAPIBackends(
             entry, direct3D9: direct3D9, direct3D9Package: direct3D9Package,
             direct3D12: direct3D12, direct3D12Package: direct3D12Package, dxgiPackage: dxgiPackage,
@@ -268,6 +279,9 @@ public enum ShotglassGraphics {
     }
 
     public static func change(_ entry: ShotglassEntry, to graphics: Graphics, dxvkPackage: URL? = nil) async throws -> ShotglassEntry {
+        guard !entry.shotglass.runtime.isMach9 else {
+            throw RumError.message("Mach9 uses its own per-shotglass graphics settings. Open Graphics for this shotglass to choose its supported backends.")
+        }
         guard !entry.engineChangePending else {
             throw RumError.message("Restore the pending engine backup before changing graphics for this shotglass.")
         }

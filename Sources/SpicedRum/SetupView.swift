@@ -202,7 +202,7 @@ struct SetupView: View {
                             Text(runtime.executable.path).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
                         }
                         Spacer()
-                        Text(runtime.useRosetta ? "Rosetta · x64" : "Native ARM64").font(.caption).foregroundStyle(.secondary)
+                        Text(runtime.isMach9 ? "Native ARM64 · FEX" : runtime.useRosetta ? "Rosetta · x64" : "Native ARM64").font(.caption).foregroundStyle(.secondary)
                         Button("Reveal") { NSWorkspace.shared.selectFile(runtime.executable.path, inFileViewerRootedAtPath: "") }
                         Button("Remove…") { requestRuntimeRemoval(runtime) }
                             .disabled(store.setupBusy || !store.storageAvailable)

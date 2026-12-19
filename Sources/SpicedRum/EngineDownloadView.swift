@@ -45,6 +45,14 @@ struct EngineDownloadView: View {
                 Text("Barrel Wine is built from CrossOver Wine sources for Apple Silicon and macOS 14+. Spiced-Rum installs its matching macOS support libraries and the latest official DXMT builtin automatically. You can keep older and newer DXMT versions side by side and switch them in Runtimes & setup.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if feed == .mach9 {
+                Text("Mach9 is a separate native ARM64 Wine + FEX engine. It keeps its signed loader intact and includes its own mtld3d, DXMT, VKD3D-Proton, KosmicKrisp and Zink graphics stack. Spiced-Rum installs only the macOS ARM64 runtime archive and verifies both GitHub's SHA-256 and the signed FEX loader. Releases may require a newer macOS version.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !Mach9RuntimeSupport.hostSupportsMach9() {
+                    Text("This Mac does not meet Mach9's macOS 26.4 minimum. Engine downloads are disabled.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
             TextField("Filter versions or engine names", text: $filter).textFieldStyle(.roundedBorder)
             if loading && assets.isEmpty { ProgressView("Checking publisher releases…").frame(maxWidth: .infinity, minHeight: 100) }
             else {
@@ -61,6 +69,7 @@ struct EngineDownloadView: View {
                                     Text(asset.displayName(in: feed)).fontWeight(.medium).lineLimit(2)
                                     if feed == .whisky, let tag = asset.releaseTag { Text("Runtime release \(tag) · \(asset.name)").font(.caption).foregroundStyle(.secondary) }
                                     if feed == .barrelWine, let tag = asset.releaseTag { Text("Wine build \(tag) · support libraries and latest DXMT set up automatically").font(.caption).foregroundStyle(.secondary) }
+                                    if feed == .mach9, let tag = asset.releaseTag { Text("Mach9 runtime \(tag) · signed loader and bundled graphics stay intact").font(.caption).foregroundStyle(.secondary) }
                                     if asset.id == assets.first(where: { $0.name.contains("wine-staging") && $0.verifiedDownload })?.id { Text("Recommended starting point").font(.caption).foregroundStyle(.orange) }
                                     if asset.requiresSikarugirLauncher { Text("Requires Sikarugir's launcher · not yet supported").font(.caption).foregroundStyle(.orange) }
                                     if feed == .whisky && asset.requiresAppleGPTKPayload { Text("GPTK-capable · Apple's evaluation payload is attached automatically during install").font(.caption).foregroundStyle(.orange) }
@@ -131,6 +140,7 @@ struct EngineDownloadView: View {
 
     @ViewBuilder
     private func engineAction(for asset: EngineAsset) -> some View {
+        let requiredMach9MacOS = Mach9RuntimeSupport.minimumMacOS(for: asset.releaseNotes)
         if let runtime = installedRuntime(for: asset) {
             HStack(spacing: 10) {
                 Label("Installed", systemImage: "checkmark.circle.fill")
@@ -138,11 +148,19 @@ struct EngineDownloadView: View {
                 Button("Remove…") { requestEngineRemoval(runtime) }
                     .disabled(store.setupBusy || !store.storageAvailable)
             }
+        } else if feed == .mach9 && !Mach9RuntimeSupport.hostSupportsMach9(minimumMacOS: requiredMach9MacOS) {
+            Label("Requires macOS \(requiredMach9MacOS)", systemImage: "exclamationmark.circle")
+                .font(.caption).foregroundStyle(.orange)
+        } else if feed == .mach9 && !asset.verifiedDownload {
+            Label("SHA-256 unavailable", systemImage: "xmark.shield")
+                .font(.caption).foregroundStyle(.orange)
         } else {
             Button(asset.verifiedDownload ? "Install & set up" : "Install legacy download…") {
                 if asset.verifiedDownload { store.installEngine(asset, feed: feed) }
                 else { legacyAsset = asset }
-            }.disabled(store.setupBusy || asset.requiresSikarugirLauncher || (feed == .whisky && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 15))
+            }.disabled(store.setupBusy || asset.requiresSikarugirLauncher
+                       || (feed == .whisky && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 15)
+                       || (feed == .mach9 && !Mach9RuntimeSupport.hostSupportsMach9(minimumMacOS: requiredMach9MacOS)))
         }
     }
 
@@ -398,21 +416,22 @@ struct DXVKVersionView: View {
                 if let currentEntry {
                     Button(package.folder.standardizedFileURL.path == currentPackagePath ? "Selected" : "Use installed") {
                         store.selectDXVK(package, for: currentEntry)
-                    }.disabled(store.setupBusy || package.folder.standardizedFileURL.path == currentPackagePath)
+                    }.disabled(store.setupBusy || package.folder.standardizedFileURL.path == currentPackagePath || !canAssign(package, to: currentEntry))
                 } else if !store.entries.isEmpty {
                     Menu("Assign to shotglass") {
                         ForEach(store.entries) { entry in
                             Button(entry.shotglass.name) { store.selectDXVK(package, for: entry) }
-                                .disabled(store.setupBusy || uses(package, in: entry))
+                                .disabled(store.setupBusy || uses(package, in: entry) || !canAssign(package, to: entry))
                         }
                     }.disabled(store.setupBusy)
                 } else {
                     Text("Installed").font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                let buttonTitle = asset.verifiedDownload ? (currentEntry == nil ? "Download" : "Download & use") : "Install legacy release…"
+                let canApply = currentEntry.map { EngineInstaller.supportsMacOSDXVK($0.shotglass.runtime) } == true
+                let buttonTitle = asset.verifiedDownload ? (canApply ? "Download & use" : "Download") : "Install legacy release…"
                 Button(buttonTitle) {
-                    if asset.verifiedDownload { store.installDXVK(asset, applyingTo: currentEntry) }
+                    if asset.verifiedDownload { store.installDXVK(asset, applyingTo: canApply ? currentEntry : nil) }
                     else { uncheckedAsset = asset }
                 }.disabled(store.setupBusy)
             }
@@ -436,12 +455,12 @@ struct DXVKVersionView: View {
             if let currentEntry {
                 Button(isSelected ? "Selected" : "Use version") {
                     store.selectDXVK(package, for: currentEntry)
-                }.disabled(store.setupBusy || isSelected)
+                }.disabled(store.setupBusy || isSelected || !canAssign(package, to: currentEntry))
             } else if !store.entries.isEmpty {
                 Menu("Assign to shotglass") {
                     ForEach(store.entries) { entry in
                         Button(entry.shotglass.name) { store.selectDXVK(package, for: entry) }
-                            .disabled(store.setupBusy || uses(package, in: entry))
+                        .disabled(store.setupBusy || uses(package, in: entry) || !canAssign(package, to: entry))
                     }
                 }.disabled(store.setupBusy)
             } else {
@@ -461,6 +480,10 @@ struct DXVKVersionView: View {
 
     private func uses(_ package: DXVKPackage, in entry: ShotglassEntry) -> Bool {
         entry.dxvkPackage?.standardizedFileURL == package.folder.standardizedFileURL
+    }
+
+    private func canAssign(_ package: DXVKPackage, to entry: ShotglassEntry) -> Bool {
+        EngineInstaller.supportsMacOSDXVK(entry.shotglass.runtime) || uses(package, in: entry)
     }
 
     private func load(reset: Bool = true) async {

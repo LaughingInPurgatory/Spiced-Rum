@@ -62,9 +62,11 @@ On macOS 26 and later, custom controls and panels use Apple's Liquid Glass appea
 
 ## Engines and graphics
 
-Spiced-Rum gets macOS builds from a few projects. It can install Apple's Game Porting Toolkit when you have the matching Apple Wine host and evaluation image, check Gcenx's Homebrew package when it matches that image, and download Barrel Wine, Wine Staging/Stable/Devel, Whisky community Wine, selected Sikarugir releases, and Gcenx's macOS GPTK and Wine-Crossover builds mirrored by Heroic. Advanced users can register a complete macOS Wine engine. Linux builds of Wine, Proton and DXVK are not macOS engines.
+Spiced-Rum gets macOS builds from a few projects. It can install Apple's Game Porting Toolkit when you have the matching Apple Wine host and evaluation image, check Gcenx's Homebrew package when it matches that image, and download Barrel Wine, Wine Staging/Stable/Devel, Whisky community Wine, selected Sikarugir releases, Gcenx's macOS GPTK and Wine-Crossover builds mirrored by Heroic, and Mach9. Advanced users can register a complete macOS Wine engine. Linux builds of Wine, Proton and DXVK are not macOS engines.
 
 Graphics choices depend on the engine. A shotglass can use Wine's built-in Direct3D 12 support, MoltenVK for Vulkan when the engine includes it, or other supported options such as D3DMetal, DXMT, DXVK, mtld3d and Zink. The Graphics panel only offers combinations the selected engine can use.
+
+Mach9 is a separate native ARM64 + FEX engine. Older releases need macOS 26.4 or later, and newer releases can require macOS 27. Spiced-Rum shows the required macOS version in the download list. It checks the runtime's SHA-256 and loader signature and keeps the signed loader intact. Mach9's Graphics panel offers its own choices: mtld3d or WineD3D for Direct3D 9, DXMT or WineD3D for Direct3D 10/11, and Zink or Apple OpenGL. Mach9 includes VKD3D-Proton and KosmicKrisp; its D3D12 path is available with DXMT. Other engines' DXVK, D3DMetal and MoltenVK options do not apply to Mach9.
 
 DXVK versions are downloaded and removed in Settings, then selected separately for each shotglass. Installing or changing a DXVK version does not change your other shotglasses. DXVK-Sarek is experimental on macOS.
 

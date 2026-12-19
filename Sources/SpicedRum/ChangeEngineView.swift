@@ -25,7 +25,10 @@ struct ChangeEngineView: View {
                     ForEach(store.catalog.runtimes) { engine in Text("\(engine.name) — \(engine.version)").tag(Optional(engine.id)) }
                 }
                 Button("Download older or newer engines…") { downloading = true }
-                if let runtime { Text("Graphics after switching: \(runtime.defaultGraphics.rawValue)").font(.callout) }
+                if let runtime {
+                    Text(runtime.isMach9 ? "Graphics after switching: Mach9's per-API defaults" : "Graphics after switching: \(runtime.defaultGraphics.rawValue)")
+                        .font(.callout)
+                }
                 Text("Save your work and close this shotglass's Windows apps first. Spiced-Rum stops remaining Windows processes, backs up Wine's system files, registry and drive mappings, then updates the environment for the selected engine. Installed app/game folders and user files are excluded from the backup and stay in place.")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("The Wine environment backup needs free disk space. It stays until you delete it after checking that your apps work.").font(.caption).foregroundStyle(.secondary)
