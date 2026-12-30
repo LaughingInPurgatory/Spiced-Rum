@@ -16,7 +16,7 @@ public enum Wine {
     public static func environment(for entry: ShotglassEntry) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         // Do not inherit another Wine session's prefix or renderer overrides.
-        for key in ["WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINESERVER", "WINELOADER", "WINEDLLPATH_PREPEND", "WINEMSYNC", "WINE_COMPATDB", "WINE_COMPATDB_FILE", "WINE_D3D_CONFIG", "DXVK_CONFIG_FILE", "DXVK_LOG_PATH", "GRAPHICS_BACKEND", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "GALLIUM_DRIVER", "MESA_KK_EXPERIMENTAL", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SCANNER", "GST_PLUGIN_SCANNER_1_0", "GST_REGISTRY", "GST_REGISTRY_1_0"] { env.removeValue(forKey: key) }
+        for key in ["WINEPREFIX", "WINEARCH", "WINEDLLOVERRIDES", "WINESERVER", "WINELOADER", "WINEDLLPATH_PREPEND", "WINEMSYNC", "WINE_COMPATDB", "WINE_COMPATDB_FILE", "WINE_D3D_CONFIG", "DXVK_CONFIG_FILE", "DXVK_LOG_PATH", "GRAPHICS_BACKEND", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "GALLIUM_DRIVER", "MESA_KK_EXPERIMENTAL", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SCANNER", "GST_PLUGIN_SCANNER_1_0", "GST_REGISTRY", "GST_REGISTRY_1_0", "SharpVK_Switch", "SharpGL_Switch", "WINE_MAC_OPENGL", "MESA_LOADER_DRIVER_OVERRIDE", "DRIRC_CONFIGDIR", "DYLD_FALLBACK_LIBRARY_PATH", "METALSHARP_CROSSARCHITECTURE"] { env.removeValue(forKey: key) }
         env["WINEPREFIX"] = entry.prefix.path
         let runtime = entry.shotglass.runtime
         let engine = runtime.executable.deletingLastPathComponent().deletingLastPathComponent()
@@ -28,6 +28,10 @@ public enum Wine {
             env["WINEMSYNC"] = "1"
             env["WINEBOOT_HIDE_DIALOG"] = "1"
             env["ROSETTA_ADVERTISE_AVX"] = "1"
+        }
+        if runtime.nativeEngine != nil {
+            env.merge(NativeRuntimeSupport.environment(for: entry)) { _, new in new }
+            return env
         }
         if let framework = MediaSupport.framework(for: entry.shotglass.runtime) {
             env.merge(MediaSupport.environment(framework: framework, registry: entry.folder.appendingPathComponent("gstreamer-registry-x86_64-v1.bin"))) { _, new in new }
@@ -83,7 +87,7 @@ public enum Wine {
                 ? (URL(fileURLWithPath: "/usr/bin/arch"), ["-x86_64", runtime.executable.path] + arguments)
                 : (runtime.executable, arguments)
         }
-        if let framework = MediaSupport.framework(for: runtime) {
+        if !runtime.usesNativeARM64, let framework = MediaSupport.framework(for: runtime) {
             let engine = runtime.executable.deletingLastPathComponent().deletingLastPathComponent()
             // Our Sikarugir launchers set a different dyld path. Launch their native
             // payload directly here with both the media and engine libraries prepared.
@@ -100,11 +104,15 @@ public enum Wine {
     }
 
     public static func execute(runtime: Runtime, arguments: [String], environment: [String: String], directory: URL, log: URL, timeout: TimeInterval? = nil) async throws {
+        guard runtime.usesNativeARM64 else {
+            throw RumError.message("This Rosetta-based engine is retired. Create a new shotglass with Mach9, Hadron or MetalSharp.")
+        }
         try checkExecutable(runtime.executable)
         if runtime.isMach9 {
             try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: runtime.mach9MinimumMacOS ?? Mach9RuntimeSupport.minimumMacOS)
         }
-        if !runtime.isMach9 { try await MediaSupport.prepare(runtime) }
+        if let native = runtime.nativeEngine { try NativeRuntimeSupport.requireHost(native) }
+        if !runtime.usesNativeARM64 { try await MediaSupport.prepare(runtime) }
         if runtime.isMach9 {
             let root = runtime.managedRoot ?? Mach9RuntimeSupport.runtimeRoot(containing: runtime.executable)
             guard Mach9RuntimeSupport.vulkanManifest(in: root) != nil else {
@@ -112,7 +120,7 @@ public enum Wine {
             }
         }
         var environment = environment
-        if let framework = MediaSupport.framework(for: runtime) {
+        if !runtime.usesNativeARM64, let framework = MediaSupport.framework(for: runtime) {
             let prefix = environment["WINEPREFIX"].map { URL(fileURLWithPath: $0) }
             environment.merge(MediaSupport.environment(framework: framework, registry: (prefix?.deletingLastPathComponent() ?? directory).appendingPathComponent("gstreamer-registry-x86_64-v1.bin"))) { _, new in new }
         }
@@ -121,6 +129,9 @@ public enum Wine {
     }
 
     public static func probe(_ runtime: Runtime) async throws -> String {
+        guard runtime.usesNativeARM64 else {
+            throw RumError.message("Only native ARM64 engines are supported.")
+        }
         try checkExecutable(runtime.executable)
         if runtime.isMach9 {
             try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: runtime.mach9MinimumMacOS ?? Mach9RuntimeSupport.minimumMacOS)
@@ -131,6 +142,10 @@ public enum Wine {
         // Probe has no access to an existing prefix. A runtime is still external code chosen by the user.
         let (binary, args) = command(runtime: runtime, arguments: ["--version"])
         var environment = ["PATH": runtime.executable.deletingLastPathComponent().path + ":/usr/bin:/bin", "HOME": NSHomeDirectory(), "WINEPREFIX": folder.appendingPathComponent("prefix").path]
+        if runtime.nativeEngine != nil {
+            let probe = ShotglassEntry(shotglass: Shotglass(name: "Native runtime probe", runtime: runtime, graphics: .wine), folder: folder)
+            environment.merge(NativeRuntimeSupport.environment(for: probe)) { _, new in new }
+        }
         if runtime.isMach9 {
             let root = runtime.managedRoot ?? Mach9RuntimeSupport.runtimeRoot(containing: runtime.executable)
             let probe = ShotglassEntry(shotglass: Shotglass(name: "Mach9 runtime probe", runtime: runtime, graphics: .wine), folder: folder)
@@ -151,6 +166,12 @@ public enum Wine {
 
     public static func initialize(_ entry: ShotglassEntry, dxvk: URL?, updating: Bool = false,
                                   skipWinebootUpdate: Bool = false) async throws -> ShotglassEntry {
+        if entry.shotglass.runtime.nativeEngine != nil {
+            guard entry.shotglass.graphics == .wine, entry.shotglass.direct3D9 != .mtld3d,
+                  entry.shotglass.direct3D12 != .vkd3dProton, entry.shotglass.openGL != .zink else {
+                throw RumError.message("Use this engine's built-in graphics options for this shotglass.")
+            }
+        }
         if entry.shotglass.runtime.isMach9,
            (entry.shotglass.graphics != .wine
             || entry.shotglass.direct3D9 == .mtld3d
@@ -214,6 +235,7 @@ public enum Wine {
         }
         let registry = try String(contentsOf: entry.prefix.appendingPathComponent("system.reg"), encoding: .utf8)
         guard registry.contains("#arch=win64") else { throw RumError.message("This runtime created a 32-bit prefix. Spiced-Rum requires a Windows x64-capable macOS engine.") }
+        if entry.shotglass.runtime.nativeEngine == .hadron { try NativeRuntimeSupport.prepareHadron(entry) }
         if entry.shotglass.graphics == .dxvk, let dxvk { try installDXVK(from: dxvk, into: entry.prefix) }
         if entry.shotglass.graphics == .dxmt, let package = entry.shotglass.runtime.dxmtPackage { try installDXMT(from: package, into: entry.prefix) }
         if entry.shotglass.direct3D9 == .mtld3d, let package = entry.mtld3dPackage {

@@ -55,6 +55,29 @@ public enum Mach9OpenGLBackend: String, Codable, CaseIterable, Identifiable {
     var compatDBValue: String { self == .zink ? "egl" : "cgl" }
 }
 
+public enum NativeEngine: String, Codable {
+    case hadron, metalSharp
+    public var title: String { self == .hadron ? "Hadron" : "MetalSharp" }
+}
+
+public enum MetalSharpLane: String, Codable, CaseIterable, Identifiable {
+    case mullion = "Mullion · Metal"
+    case vkd3d = "VKD3D-Proton / DXVK"
+    case dxvk = "DXVK"
+    case d3dmetal = "D3DMetal"
+    case wine = "WineD3D"
+    public var id: String { rawValue }
+    public var argument: String {
+        switch self {
+        case .mullion: return "dxmt"
+        case .vkd3d: return "vkd3d"
+        case .dxvk: return "dxvk"
+        case .d3dmetal: return "d3dmetal"
+        case .wine: return "wine"
+        }
+    }
+}
+
 public struct Runtime: Codable, Identifiable, Hashable {
     public var id = UUID()
     public var name: String
@@ -71,7 +94,9 @@ public struct Runtime: Codable, Identifiable, Hashable {
     public var mach9: Bool? = nil
     /// The release-specific macOS floor, which can be higher than Mach9's original 26.4 floor.
     public var mach9MinimumMacOS: String? = nil
+    public var nativeEngine: NativeEngine? = nil
     public var isMach9: Bool { mach9 == true }
+    public var usesNativeARM64: Bool { !useRosetta && (isMach9 || nativeEngine != nil) }
     public var defaultGraphics: Graphics { dxmt ? .dxmt : d3dMetal ? .metal : .wine }
     public init(name: String, executable: URL, useRosetta: Bool, d3dMetal: Bool, dxmt: Bool = false, version: String) {
         self.name = name; self.executable = executable; self.useRosetta = useRosetta
@@ -158,6 +183,11 @@ public struct Shotglass: Codable, Identifiable {
     public var vulkan: VulkanBackend? = nil
     public var openGL: OpenGLBackend? = nil
     /// Mach9's compatibility database choices are separate from generic Wine backends.
+    public var hadronD3D9: Mach9D3D9Backend? = nil
+    public var hadronD3D12: Bool? = nil
+    public var metalSharpLane: MetalSharpLane? = nil
+    public var metalSharpKosmicKrisp: Bool? = nil
+    public var metalSharpZink: Bool? = nil
     public var mach9D3D9: Mach9D3D9Backend? = nil
     public var mach9DXGI: Mach9DXGIBackend? = nil
     public var mach9OpenGL: Mach9OpenGLBackend? = nil

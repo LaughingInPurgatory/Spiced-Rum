@@ -10,6 +10,11 @@ struct GraphicsOptionsView: View {
     @State private var direct3D9: Direct3D9Backend = .wine
     @State private var vulkan: VulkanBackend = .runtimeDefault
     @State private var openGL: OpenGLBackend = .wine
+    @State private var hadronD3D9: Mach9D3D9Backend = .mtld3d
+    @State private var hadronD3D12 = true
+    @State private var metalLane: MetalSharpLane = .mullion
+    @State private var metalKosmic = false
+    @State private var metalZink = false
     @State private var mach9D3D9: Mach9D3D9Backend = .mtld3d
     @State private var mach9DXGI: Mach9DXGIBackend = .dxmt
     @State private var mach9OpenGL: Mach9OpenGLBackend = .zink
@@ -59,7 +64,9 @@ struct GraphicsOptionsView: View {
 
     var body: some View {
         Group {
-            if runtime.isMach9 {
+            if runtime.nativeEngine != nil {
+                ScrollView { nativeOptions }
+            } else if runtime.isMach9 {
                 ScrollView { mach9Options }
             } else {
                 ScrollView {
@@ -172,6 +179,73 @@ struct GraphicsOptionsView: View {
             }
         }
         .frame(width: 650, height: 760)
+    }
+
+    private var nativeOptions: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Graphics · \(currentEntry.shotglass.name)").font(.title2.weight(.semibold))
+            if runtime.nativeEngine == .hadron {
+                Text("Hadron uses its own bundled Metal and Vulkan components. These choices apply only to this shotglass.")
+                    .font(.callout).foregroundStyle(.secondary)
+                GroupBox("Direct3D 9") {
+                    Picker("Backend", selection: $hadronD3D9) {
+                        ForEach(Mach9D3D9Backend.allCases) { Text($0.rawValue).tag($0) }
+                    }.padding(6)
+                }
+                GroupBox("Direct3D 10 / 11") {
+                    Label("Hadron's bundled DXMT · Metal", systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary).padding(6)
+                }
+                GroupBox("Direct3D 12") {
+                    Toggle("Use bundled VKD3D-Proton", isOn: $hadronD3D12).padding(6)
+                }
+                GroupBox("Vulkan and OpenGL") {
+                    Text("Hadron uses bundled KosmicKrisp for Vulkan and Zink for OpenGL.")
+                        .font(.callout).foregroundStyle(.secondary).padding(6)
+                }
+            } else {
+                Text("MetalSharp selects a complete graphics backend for each shotglass. Its bundled graphics components are managed by the engine.")
+                    .font(.callout).foregroundStyle(.secondary)
+                GroupBox("Direct3D graphics lane") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("Backend", selection: $metalLane) {
+                            ForEach(MetalSharpLane.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        Text("Mullion supports Direct3D 10–12. VKD3D-Proton also includes DXVK for older games. D3DMetal supports 64-bit programs.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(6)
+                }
+                GroupBox("Vulkan and OpenGL") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Use KosmicKrisp instead of MoltenVK", isOn: $metalKosmic)
+                            .onChange(of: metalKosmic) { _, enabled in if !enabled { metalZink = false } }
+                        Toggle("Use Zink for OpenGL", isOn: $metalZink)
+                            .onChange(of: metalZink) { _, enabled in if enabled { metalKosmic = true } }
+                        Text("Zink requires KosmicKrisp. Turning KosmicKrisp off also turns Zink off.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(6)
+                }
+            }
+            Text("Saving stops this shotglass's Windows processes.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save graphics options") {
+                    store.changeNativeGraphicsSettings(currentEntry, d3d9: hadronD3D9, d3d12: hadronD3D12,
+                                                       lane: metalLane, kosmic: metalKosmic, zink: metalZink)
+                    dismiss()
+                }.buttonStyle(PrimaryButtonStyle()).disabled(store.busy.contains(entry.id) || store.setupBusy)
+            }
+        }
+        .padding(26)
+        .onAppear {
+            hadronD3D9 = currentEntry.shotglass.hadronD3D9 ?? .mtld3d
+            hadronD3D12 = currentEntry.shotglass.hadronD3D12 ?? true
+            metalLane = currentEntry.shotglass.metalSharpLane ?? .mullion
+            metalKosmic = currentEntry.shotglass.metalSharpKosmicKrisp ?? false
+            metalZink = currentEntry.shotglass.metalSharpZink ?? false
+        }
     }
 
     private var mach9Options: some View {

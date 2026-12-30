@@ -19,6 +19,8 @@ public struct EngineAsset: Decodable, Identifiable, Hashable {
         switch feed {
         case .whisky: return releaseName ?? releaseTag ?? name
         case .barrelWine: return releaseTag?.replacingOccurrences(of: "wine-cx-", with: "CrossOver ") ?? name
+        case .hadron: return "Hadron " + (releaseTag ?? name)
+        case .metalSharp: return "MetalSharp " + (releaseTag ?? name)
         case .mach9: return "Mach9 " + (releaseTag ?? releaseName ?? name)
         case .heroicGPTK: return releaseName ?? releaseTag ?? name
         case .wineCrossover: return "Wine-Crossover " + (releaseTag ?? releaseName ?? name)
@@ -30,6 +32,8 @@ public struct EngineAsset: Decodable, Identifiable, Hashable {
         if feed == .barrelWine {
             return "Barrel Wine · " + (releaseTag?.replacingOccurrences(of: "wine-cx-", with: "CrossOver ") ?? name)
         }
+        if feed == .hadron { return "Hadron · " + (releaseTag ?? name) }
+        if feed == .metalSharp { return "MetalSharp · " + (releaseTag ?? name) }
         if feed == .mach9 { return "Mach9 · " + (releaseTag ?? name.replacingOccurrences(of: "wine-", with: "").replacingOccurrences(of: "-macos-arm64.tar.xz", with: "")) }
         if feed == .heroicGPTK { return "GPTK · Heroic " + (releaseTag ?? name) }
         if feed == .wineCrossover { return "Wine-Crossover · Heroic " + (releaseTag ?? name) }
@@ -151,6 +155,10 @@ private struct DXMTPackageReceipt: Codable {
 }
 
 public enum EngineFeed: String, CaseIterable, Identifiable {
+    // Legacy cases remain for reading older code paths. Only native engines
+    // are offered or accepted for new installations.
+    public static let allCases: [EngineFeed] = [.mach9, .hadron, .metalSharp]
+    public var isSupported: Bool { Self.allCases.contains(self) }
     case wineHQ = "Wine Staging / Stable / Devel"
     case heroicGPTK = "GPTK · Heroic macOS builds"
     case wineCrossover = "Wine-Crossover · Heroic mirror"
@@ -158,6 +166,15 @@ public enum EngineFeed: String, CaseIterable, Identifiable {
     case whisky = "Whisky community Wine Libraries"
     case barrelWine = "Barrel Wine · CrossOver"
     case mach9 = "Mach9 · native ARM64 + FEX"
+    case hadron = "Hadron · native ARM64 + FEX"
+    case metalSharp = "MetalSharp · native ARM64 + FEX"
+    public var nativeEngine: NativeEngine? {
+        switch self {
+        case .hadron: return .hadron
+        case .metalSharp: return .metalSharp
+        default: return nil
+        }
+    }
     public var id: String { rawValue }
     public var repository: String {
         switch self {
@@ -168,12 +185,15 @@ public enum EngineFeed: String, CaseIterable, Identifiable {
         case .whisky: return "frankea/Whisky"
         case .barrelWine: return "MrTuNNe/Barrel"
         case .mach9: return "athei/mach9"
+        case .hadron: return "Broyojo/hadron"
+        case .metalSharp: return "metalsharp/MetalSharp-Wine"
         }
     }
 }
 
 public enum EngineInstaller {
     public static func releases(_ feed: EngineFeed, page: Int = 1) async throws -> EngineReleasePage {
+        guard feed.isSupported else { throw RumError.message("This engine requires Rosetta and is no longer supported.") }
         guard page > 0 else { throw RumError.message("Invalid engine history page.") }
         let url = URL(string: "https://api.github.com/repos/\(feed.repository)/releases?per_page=12&page=\(page)")!
         var request = URLRequest(url: url); request.setValue("Spiced-Rum/0.1", forHTTPHeaderField: "User-Agent")
@@ -414,8 +434,13 @@ public enum EngineInstaller {
     }
 
     static func dxmtReleasePage(_ assets: [EngineAsset], page: Int, link: String?) -> EngineReleasePage {
-        let pageResult = releasePage(assets, page: page, link: link)
-        return EngineReleasePage(assets: pageResult.assets.filter(isDXMTAsset), nextPage: pageResult.nextPage)
+        var seen = Set<Int>()
+        let filtered = assets.filter { isDXMTAsset($0) && seen.insert($0.id).inserted }
+        let sorted = filtered.sorted {
+            if $0.created_at != $1.created_at { return ($0.created_at ?? "") > ($1.created_at ?? "") }
+            return $0.name.compare($1.name, options: .numeric) == .orderedDescending
+        }
+        return EngineReleasePage(assets: sorted, nextPage: link?.contains("rel=\"next\"") == true ? page + 1 : nil)
     }
 
     static func isDXMTAsset(_ asset: EngineAsset) -> Bool {
@@ -787,7 +812,7 @@ public enum EngineInstaller {
                 asset.releaseTag = release.tag_name
                 asset.releaseName = release.name
                 asset.releaseNotes = release.body
-                if feed == .mach9 { asset.releaseRepository = feed.repository }
+                if feed == .mach9 || feed.nativeEngine != nil { asset.releaseRepository = feed.repository }
                 if feed == .whisky, !asset.verifiedDownload {
                     asset.digest = publisherChecksum(in: release.body, for: asset.name)
                 }
@@ -796,7 +821,8 @@ public enum EngineInstaller {
         }
     }
 
-    static func releasePage(_ assets: [EngineAsset], feed: EngineFeed = .wineHQ, page: Int, link: String?) -> EngineReleasePage {
+    static func releasePage(_ assets: [EngineAsset], feed: EngineFeed = .mach9, page: Int, link: String?) -> EngineReleasePage {
+        guard feed.isSupported else { return EngineReleasePage(assets: [], nextPage: nil) }
         var seen = Set<Int>()
         let filtered = assets.filter {
             let name = $0.name.lowercased()
@@ -806,6 +832,7 @@ public enum EngineInstaller {
             case .whisky: feedArchive = name.contains("libraries") && name.hasSuffix(".tar.gz")
             case .barrelWine: feedArchive = isBarrelWineAsset($0)
             case .mach9: feedArchive = isMach9Asset($0)
+            case .hadron, .metalSharp: feedArchive = isNativeAsset($0, feed: feed)
             case .heroicGPTK: feedArchive = isHeroicGPTKAsset($0)
             case .wineCrossover: feedArchive = isHeroicWineCrossoverAsset($0)
             default: feedArchive = supportedArchive
@@ -817,6 +844,11 @@ public enum EngineInstaller {
             return $0.name.compare($1.name, options: .numeric) == .orderedDescending
         }
         return EngineReleasePage(assets: newestFirst, nextPage: link?.contains("rel=\"next\"") == true ? page + 1 : nil)
+    }
+
+    static func isNativeAsset(_ asset: EngineAsset, feed: EngineFeed) -> Bool {
+        let pattern = feed == .hadron ? #"^Hadron-[0-9]+(?:\.[0-9]+)*\.dmg$"# : #"^MetalSharp-Wine-[0-9]+(?:\.[0-9]+)*-arm64\.zip$"#
+        return asset.name.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     static func isMach9Asset(_ asset: EngineAsset) -> Bool {
@@ -1090,9 +1122,22 @@ public enum EngineInstaller {
         do {
             let ready = try await Wine.initialize(test, dxvk: nil)
             let marker = "SPICED_RUM_ENGINE_OK"
-            try await Wine.execute(runtime: runtime, arguments: ["cmd", "/c", "echo", marker], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log)
+            if runtime.usesNativeARM64 {
+                let probe = ready.prefix.appendingPathComponent("spiced-x64-probe.exe")
+                try NativeX64Probe.executable.write(to: probe, options: .atomic)
+                try await Wine.execute(runtime: runtime, arguments: [probe.path], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log, timeout: 180)
+                try await Wine.execute(runtime: runtime, arguments: [#"C:\windows\syswow64\cmd.exe"#, "/c", "echo", "SPICED_RUM_X86_OK"], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log, timeout: 180)
+            } else {
+                try await Wine.execute(runtime: runtime, arguments: ["cmd", "/c", "echo", marker], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log)
+            }
             let output = try String(contentsOf: ready.log).components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            guard output.contains(marker) else { throw RumError.message("The engine did not run its Windows 64-bit test command.") }
+            if runtime.usesNativeARM64 {
+                guard output.contains("SPICED_RUM_X64_OK"), output.contains("SPICED_RUM_X86_OK") else {
+                    throw RumError.message("The engine did not run both Windows x64 and x86 test programs.")
+                }
+            } else {
+                guard output.contains(marker) else { throw RumError.message("The engine did not run its Windows 64-bit test command.") }
+            }
             try await Wine.execute(runtime: runtime, arguments: ["wineboot", "--shutdown", "--force", "--kill"], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log)
             try FileManager.default.removeItem(at: test.folder)
         } catch {
@@ -1139,6 +1184,13 @@ public enum EngineInstaller {
     }
 
     public static func install(_ asset: EngineAsset, feed: EngineFeed, into engines: URL, allowUnverified: Bool = false, update: @escaping @Sendable (String, Double?) -> Void) async throws -> Runtime {
+        guard feed.isSupported else { throw RumError.message("Rosetta-based engines are no longer supported. Choose Mach9, Hadron or MetalSharp.") }
+        if let native = feed.nativeEngine {
+            try NativeRuntimeSupport.requireHost(native)
+            guard isNativeAsset(asset, feed: feed), asset.verifiedDownload else {
+                throw RumError.message("This native engine needs a supported release package with a GitHub SHA-256 digest.")
+            }
+        }
         if feed == .mach9 {
             try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: Mach9RuntimeSupport.minimumMacOS(for: asset.releaseNotes))
         }
@@ -1169,6 +1221,12 @@ public enum EngineInstaller {
         if feed == .whisky, ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 15 {
             throw RumError.message("Whisky community Wine Libraries require macOS 15 or later. This runtime has not been downloaded.")
         }
+        if let native = feed.nativeEngine {
+            try NativeRuntimeSupport.requireHost(native)
+            guard isNativeAsset(asset, feed: feed), asset.verifiedDownload else {
+                throw RumError.message("This native engine needs a supported release package with a GitHub SHA-256 digest.")
+            }
+        }
         if feed == .mach9 {
             try Mach9RuntimeSupport.requireSupportedHost(minimumMacOS: Mach9RuntimeSupport.minimumMacOS(for: asset.releaseNotes))
             guard Self.isMach9Asset(asset), asset.verifiedDownload else {
@@ -1193,7 +1251,7 @@ public enum EngineInstaller {
         let (download, response) = try await URLSession.shared.download(for: request)
         defer { try? fm.removeItem(at: download) }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RumError.message("Engine download failed. Please retry.") }
-        let archive = staging.appendingPathComponent(asset.name.lowercased().hasSuffix(".zip") ? "engine.zip" : "engine.tar")
+        let archive = staging.appendingPathComponent(feed == .hadron ? "engine.dmg" : asset.name.lowercased().hasSuffix(".zip") ? "engine.zip" : "engine.tar")
         try fm.copyItem(at: download, to: archive)
         let actualSize = (try fm.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.int64Value
         guard actualSize == asset.size else { throw RumError.message("Engine download is incomplete. Please retry.") }
@@ -1202,10 +1260,19 @@ public enum EngineInstaller {
         if asset.verifiedDownload, let digest = asset.digest { try verify(archive, digest: digest) }
         let calculatedDigest = try checksum(archive)
         let content = staging.appendingPathComponent("content", isDirectory: true)
-        update("Unpacking engine…", nil); try await unpack(archive, into: content)
+        update("Unpacking engine…", nil)
+        if feed == .hadron {
+            try await NativeRuntimeSupport.unpackHadron(archive, into: content)
+        } else {
+            try await unpack(archive, into: content)
+        }
         let wine: URL
         let engineTree: URL
-        if feed == .mach9 {
+        if let native = feed.nativeEngine {
+            engineTree = content
+            wine = try NativeRuntimeSupport.wine(in: content, engine: native)
+            try await NativeRuntimeSupport.validate(root: content, engine: native)
+        } else if feed == .mach9 {
             engineTree = try Mach9RuntimeSupport.findRuntime(in: content)
             wine = engineTree.appendingPathComponent("bin/wine")
         } else {
@@ -1227,7 +1294,9 @@ public enum EngineInstaller {
             try await Mach9RuntimeSupport.validateRuntimeTree(at: engineTree)
         }
         update("Checking macOS Wine…", nil)
-        var runtime = Runtime(name: asset.installedName(in: feed), executable: wine, useRosetta: feed != .mach9, d3dMetal: false, version: "")
+        var runtime = Runtime(name: asset.installedName(in: feed), executable: wine, useRosetta: false, d3dMetal: false, version: "")
+        runtime.nativeEngine = feed.nativeEngine
+        runtime.managedRoot = feed.nativeEngine != nil ? engineTree : nil
         runtime.mach9 = feed == .mach9
         if feed == .mach9 { runtime.mach9MinimumMacOS = Mach9RuntimeSupport.minimumMacOS(for: asset.releaseNotes) }
         if feed == .heroicGPTK {
@@ -1257,6 +1326,9 @@ public enum EngineInstaller {
             catch { throw RumError.message("Cannot place the extracted engine in its installation folder.\n\(error.localizedDescription)") }
             runtime.executable = destination.appendingPathComponent(relative)
             runtime.managedRoot = destination
+            if let native = feed.nativeEngine {
+                try await NativeRuntimeSupport.validate(root: destination, engine: native)
+            }
             if feed == .mach9 {
                 update("Rechecking Mach9's signed loader after installation…", nil)
                 try await Mach9RuntimeSupport.validateRuntimeTree(at: destination)
@@ -1279,8 +1351,8 @@ public enum EngineInstaller {
             }
             // Verify again after relocation; some engines contain absolute paths.
             runtime.version = try await Wine.probe(runtime)
-            if feed == .mach9 {
-                update("Keeping Mach9's bundled video and graphics support…", nil)
+            if feed == .mach9 || feed.nativeEngine != nil {
+                update("Keeping the engine’s bundled video and graphics support…", nil)
             } else {
                 update("Preparing video playback and H.264 codecs…", nil)
                 try await MediaSupport.prepare(runtime)

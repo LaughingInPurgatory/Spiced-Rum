@@ -94,6 +94,9 @@ public enum Dependencies {
         return sevenZip
     }
     public static func install(_ dependency: WindowsDependency, in entry: ShotglassEntry) async throws {
+        guard entry.shotglass.runtime.usesNativeARM64 else {
+            throw RumError.message("This shotglass uses a retired Rosetta engine. Create a native ARM64 shotglass to install components.")
+        }
         guard entry.shotglass.initialized else { throw RumError.message("Initialize the shotglass first.") }
         guard let script = winetricks else { throw RumError.message("Install dependency tools in Runtimes & setup first.") }
         guard dependency.rawValue.range(of: "^[A-Za-z0-9_][A-Za-z0-9_-]*$", options: .regularExpression) != nil else {

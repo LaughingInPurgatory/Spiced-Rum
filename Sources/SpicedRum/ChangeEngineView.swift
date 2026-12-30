@@ -11,7 +11,7 @@ struct ChangeEngineView: View {
     @State private var deleting: EngineBackup?
     @State private var restoring: EngineBackup?
     @State private var error: String?
-    private var runtime: Runtime? { store.catalog.runtimes.first { $0.id == runtimeID } }
+    private var runtime: Runtime? { store.catalog.runtimes.first { $0.id == runtimeID && $0.usesNativeARM64 } }
     private var changeWasInterrupted: Bool { entry.engineChangePending && !store.busy.contains(entry.id) }
 
     var body: some View {
@@ -22,12 +22,14 @@ struct ChangeEngineView: View {
                 Text("An engine change was interrupted. Restore a Wine environment backup below before using this shotglass.").foregroundStyle(.orange)
             } else {
                 Picker("Installed engine", selection: $runtimeID) {
-                    ForEach(store.catalog.runtimes) { engine in Text("\(engine.name) — \(engine.version)").tag(Optional(engine.id)) }
+                    ForEach(store.catalog.runtimes.filter(\.usesNativeARM64)) { engine in Text("\(engine.name) — \(engine.version)").tag(Optional(engine.id)) }
                 }
                 Button("Download older or newer engines…") { downloading = true }
-                if let runtime {
-                    Text(runtime.isMach9 ? "Graphics after switching: Mach9's per-API defaults" : "Graphics after switching: \(runtime.defaultGraphics.rawValue)")
-                        .font(.callout)
+                if !entry.shotglass.runtime.usesNativeARM64 {
+                    Text("This shotglass uses a retired Rosetta engine. Create a new shotglass with a native engine to run your applications.")
+                        .font(.callout).foregroundStyle(.orange)
+                } else if runtime != nil {
+                    Text("Graphics after switching: native engine defaults").font(.callout)
                 }
                 Text("Save your work and close this shotglass's Windows apps first. Spiced-Rum stops remaining Windows processes, backs up Wine's system files, registry and drive mappings, then updates the environment for the selected engine. Installed app/game folders and user files are excluded from the backup and stay in place.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -59,7 +61,7 @@ struct ChangeEngineView: View {
                 if !changeWasInterrupted {
                     Button("Back up Wine & change engine") {
                         if let runtime { store.changeEngine(entry, to: runtime); dismiss() }
-                    }.buttonStyle(PrimaryButtonStyle()).disabled(runtime == nil || runtime?.id == entry.shotglass.runtime.id || store.busy.contains(entry.id))
+                    }.buttonStyle(PrimaryButtonStyle()).disabled(runtime == nil || !entry.shotglass.runtime.usesNativeARM64 || runtime?.id == entry.shotglass.runtime.id || store.busy.contains(entry.id))
                 }
             }
         }.padding(28).frame(width: 660)

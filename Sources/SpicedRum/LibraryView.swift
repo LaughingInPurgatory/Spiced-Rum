@@ -277,11 +277,14 @@ struct ShotglassDetail: View {
             }
             HStack(spacing: 16) {
                 Label(entry.shotglass.runtime.name, systemImage: "cpu")
-                Label(entry.shotglass.runtime.isMach9 ? "Mach9 · per-API graphics" : entry.shotglass.graphics.rawValue, systemImage: "display")
+                Label(entry.shotglass.runtime.usesNativeARM64 ? "Native ARM64 · per-shotglass graphics" : entry.shotglass.graphics.rawValue, systemImage: "display")
                 Label("Windows x64", systemImage: "gamecontroller")
             }
             .font(.caption).foregroundStyle(.secondary)
-            if entry.engineChangePending && !store.busy.contains(entry.id) {
+            if !entry.shotglass.runtime.usesNativeARM64 {
+                Text("This shotglass uses a retired Rosetta engine. Its files are preserved. Create a new shotglass with Mach9, Hadron or MetalSharp to run applications.")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if entry.engineChangePending && !store.busy.contains(entry.id) {
                 Text("An engine change was interrupted. Open Change engine to restore a Wine environment backup.").foregroundStyle(.orange)
             } else if !entry.shotglass.initialized {
                 Text("This shotglass has not finished setup. If DXVK was selected, install and assign a macOS DXVK version in Settings before retrying.").foregroundStyle(.secondary)

@@ -16,30 +16,16 @@ final class LibraryStore: ObservableObject {
     @Published var setupMessage = ""
     @Published var setupProgress: Double?
     @Published var waitingForHomebrew = false
-    @Published var detectedGPTK: Runtime?
-    @Published var availableGPTKHosts: [Runtime] = []
-    @Published var gptkBetaAvailable = false
-    @Published var gptkBetaVersion: String?
-    @Published var gptkEvaluationVersions: [String] = []
-    @Published var homebrewGPTKVersion: String?
-    @Published var homebrewGPTKInstalledVersion: String?
-    @Published var homebrewGPTKError: String?
-    @Published var homebrewGPTKNeedsTrust = false
-    @Published var checkingHomebrewGPTK = false
     var support: URL { catalogURL.deletingLastPathComponent() }
     var dxvkDirectory: URL { support.appendingPathComponent("Graphics/DXVK", isDirectory: true) }
     var graphicsRuntimeDirectory: URL { support.appendingPathComponent("Graphics/Backends", isDirectory: true) }
     var setupLog: URL { support.appendingPathComponent("setup.log") }
     private let catalogURL: URL
-    private var attemptedGPTKPaths: Set<String> = []
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Spiced-Rum", isDirectory: true)
         catalogURL = support.appendingPathComponent("library.json")
         catalog = Catalog(defaultLocation: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Spiced-Rum Shotglasses", isDirectory: true))
-        availableGPTKHosts = RuntimeDiscovery.appleGamePortingToolkits()
-        detectedGPTK = availableGPTKHosts.first
-        gptkEvaluationVersions = GPTKInstaller.availableEvaluationVersions()
         do {
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: catalogURL.path) {
@@ -150,207 +136,13 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func discoverAndSetUpAppleGPTK() {
-        availableGPTKHosts = RuntimeDiscovery.appleGamePortingToolkits()
-        detectedGPTK = availableGPTKHosts.first
-        gptkEvaluationVersions = GPTKInstaller.availableEvaluationVersions()
-        gptkBetaVersion = gptkEvaluationVersions.first
-        gptkBetaAvailable = gptkBetaVersion != nil
-        guard let runtime = detectedGPTK else { return }
-        let path = runtime.executable.resolvingSymlinksInPath().standardizedFileURL.path
-        let betaName = gptkBetaVersion.map { "Apple GPTK \($0)" }
-        let betaReady = betaName.map { name in catalog.runtimes.contains { $0.name == name && $0.managedRoot != nil } } ?? false
-        let baseReady = catalog.runtimes.contains { $0.executable.resolvingSymlinksInPath().standardizedFileURL.path == path }
-        guard (gptkBetaAvailable ? !betaReady : !baseReady), !setupBusy else { return }
-        let attemptKey = path + (gptkBetaAvailable ? "#beta:\(gptkBetaVersion ?? "latest")" : "#base")
-        guard !attemptedGPTKPaths.contains(attemptKey) else { return }
-        attemptedGPTKPaths.insert(attemptKey)
-        setUpAppleGPTK(runtime)
-    }
-
-    func setUpAppleGPTK(_ candidate: Runtime? = nil, evaluationVersion: String? = nil) {
-        guard !setupBusy else { return }
-        let selectedVersion = evaluationVersion ?? GPTKInstaller.availableEvaluationVersion()
-        let exactCandidate = selectedVersion.flatMap { version in
-            availableGPTKHosts.first { $0.version.localizedStandardCompare(version) == .orderedSame }
-        }
-        let selectedCandidate = exactCandidate ?? (evaluationVersion == nil ? candidate ?? detectedGPTK : nil)
-        guard let candidate = selectedCandidate else {
-            setupMessage = selectedVersion == nil
-                ? "Apple Game Porting Toolkit was not found. Install its evaluation environment, then choose Check again."
-                : "Install the Apple Game Porting Toolkit Wine host matching GPTK \(selectedVersion ?? "") before installing this D3DMetal version."
-            return
-        }
-        let path = candidate.executable.resolvingSymlinksInPath().standardizedFileURL.path
-        let betaAvailable = selectedVersion != nil
-        let betaName = selectedVersion.map { "Apple GPTK \($0)" }
-        let betaReady = betaName.map { name in catalog.runtimes.contains { $0.name == name && $0.managedRoot != nil } } ?? false
-        let baseReady = catalog.runtimes.contains(where: { $0.executable.resolvingSymlinksInPath().standardizedFileURL.path == path })
-        guard betaAvailable ? !betaReady : !baseReady else {
-            setupMessage = "Apple Game Porting Toolkit is already registered. You can select it for new shotglasses or change an existing shotglass's engine."
-            return
-        }
-        setupBusy = true
-        error = nil
-        setupMessage = betaAvailable
-            ? "The GPTK \(selectedVersion ?? "") evaluation image was found. Preparing a separate runtime and leaving Apple's installed app unchanged…"
-            : "Apple Game Porting Toolkit found. Checking Wine, D3DMetal, and a temporary Windows x64 environment…"
-        setupProgress = nil
-        Task {
-            defer { setupBusy = false }
-            do {
-                guard await SystemSetup.rosettaAvailable() else {
-                    throw RumError.message("Apple Game Porting Toolkit uses Intel Wine. Set up Rosetta 2 in Runtimes & setup, then retry GPTK setup.")
-                }
-                var runtime: Runtime
-                if let evaluation = try await GPTKInstaller.findOrMountEvaluationEnvironment(requestedVersion: selectedVersion) {
-                    do {
-                        setupMessage = "Copying Wine's core and adding GPTK \(evaluation.version) graphics libraries. This may take a few minutes…"
-                        runtime = try await GPTKInstaller.install(evaluation, using: candidate, into: support.appendingPathComponent("Engines", isDirectory: true))
-                        await GPTKInstaller.unmountIfMountedBySpicedRum(evaluation)
-                    } catch {
-                        await GPTKInstaller.unmountIfMountedBySpicedRum(evaluation)
-                        throw error
-                    }
-                } else {
-                    guard selectedVersion == nil else {
-                        throw RumError.message("The GPTK \(selectedVersion ?? "") evaluation image could not be mounted. Keep the matching disk image in Downloads and retry.")
-                    }
-                    guard !baseReady else {
-                        throw RumError.message("GPTK is already registered, but the downloaded evaluation image could not be mounted. Open the downloaded image in Finder, then choose Check again.")
-                    }
-                    runtime = candidate
-                }
-                setupMessage = "Checking the Wine launcher and creating a temporary Windows x64 environment…"
-                let wineVersion = try await Wine.probe(runtime)
-                if runtime.version.isEmpty { runtime.version = wineVersion }
-                let validation = support.appendingPathComponent("GPTK validation", isDirectory: true)
-                try await EngineInstaller.checkX64(runtime, in: validation)
-                try addRuntime(runtime)
-                setupMessage = "\(runtime.name) is ready (\(runtime.version)). Spiced-Rum verified D3DMetal and a Windows x64 prefix. Select it when creating a shotglass or changing its engine."
-            } catch {
-                setupMessage = "Apple Game Porting Toolkit setup needs attention. The temporary x64 test failed; your existing shotglasses were not changed."
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
-    var canInstallHomebrewGPTK: Bool {
-        guard let version = homebrewGPTKVersion,
-              HomebrewGPTK.matchesAppleEvaluation(version, evaluationVersion: gptkBetaVersion) else { return false }
-        return !availableGPTKHosts.contains { $0.version.localizedStandardCompare(version) == .orderedSame }
-    }
-
-    func refreshHomebrewGPTK(updateMetadata: Bool = false) {
-        guard let brew = Dependencies.brew else {
-            homebrewGPTKVersion = nil
-            homebrewGPTKInstalledVersion = nil
-            homebrewGPTKError = nil
-            homebrewGPTKNeedsTrust = false
-            return
-        }
-        if updateMetadata {
-            guard !setupBusy else { return }
-            setupBusy = true
-            setupMessage = "Updating Homebrew's package index before checking GPTK…"
-            setupProgress = nil
-        }
-        checkingHomebrewGPTK = true
-        Task {
-            defer {
-                checkingHomebrewGPTK = false
-                if updateMetadata { setupBusy = false }
-            }
-            do {
-                if updateMetadata {
-                    try await ProcessRunner.run(brew, ["update"], environment: Dependencies.hostEnvironment,
-                                                directory: support, log: setupLog, label: "Updating Homebrew package metadata")
-                }
-                guard try await HomebrewGPTK.isTrusted(using: brew) else {
-                    homebrewGPTKVersion = nil
-                    homebrewGPTKInstalledVersion = nil
-                    homebrewGPTKError = nil
-                    homebrewGPTKNeedsTrust = true
-                    return
-                }
-                homebrewGPTKNeedsTrust = false
-                let package = try await HomebrewGPTK.packageInfo(using: brew)
-                homebrewGPTKVersion = package.version
-                homebrewGPTKInstalledVersion = package.installedVersion
-                homebrewGPTKError = nil
-            } catch {
-                homebrewGPTKVersion = nil
-                homebrewGPTKInstalledVersion = nil
-                homebrewGPTKError = error.localizedDescription
-            }
-        }
-    }
-
-    func trustHomebrewGPTK() {
-        guard !setupBusy, let brew = Dependencies.brew else { return }
-        setupBusy = true
-        setupMessage = "Adding the Gcenx GPTK cask to Homebrew's trusted casks…"
-        error = nil
-        Task {
-            do {
-                try await HomebrewGPTK.trust(using: brew, directory: support, log: setupLog)
-                setupBusy = false
-                setupMessage = "Gcenx's Homebrew cask is trusted. Checking whether its version matches Apple's evaluation image…"
-                refreshHomebrewGPTK(updateMetadata: true)
-            } catch {
-                setupBusy = false
-                setupMessage = "Could not trust the Homebrew GPTK cask"
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
-    func installGPTKWithHomebrew() {
-        guard !setupBusy, let brew = Dependencies.brew,
-              let version = homebrewGPTKVersion,
-              HomebrewGPTK.matchesAppleEvaluation(version, evaluationVersion: gptkBetaVersion) else {
-            setupMessage = "Spiced-Rum can install the Homebrew Wine host only when its version matches Apple's downloaded evaluation environment. Download the matching Apple evaluation image, then check again."
-            return
-        }
-        setupBusy = true
-        error = nil
-        setupMessage = "Installing the matching GPTK \(version) Wine host with Homebrew…"
-        setupProgress = nil
-        Task {
-            do {
-                let applications = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
-                try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
-                let verb = homebrewGPTKInstalledVersion == nil ? "install" : "upgrade"
-                try await ProcessRunner.run(brew, [verb, "--cask", "--appdir=\(applications.path)", HomebrewGPTK.cask],
-                                            environment: Dependencies.hostEnvironment, directory: support,
-                                            log: setupLog, label: "Homebrew GPTK")
-                setupBusy = false
-                availableGPTKHosts = RuntimeDiscovery.appleGamePortingToolkits()
-                detectedGPTK = availableGPTKHosts.first
-                guard let runtime = availableGPTKHosts.first(where: {
-                    $0.version.localizedStandardCompare(version) == .orderedSame
-                }) else {
-                    setupMessage = "Homebrew finished, but Spiced-Rum could not find the matching GPTK \(version) Wine host in ~/Applications. See the setup log."
-                    return
-                }
-                setUpAppleGPTK(runtime)
-            } catch {
-                setupBusy = false
-                setupMessage = "Homebrew GPTK setup needs attention"
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
     func installEngine(_ asset: EngineAsset, feed: EngineFeed, allowUnverified: Bool = false) {
         guard !setupBusy else { return }
         setupBusy = true; setupMessage = "Preparing engine…"; setupProgress = nil
         Task {
             defer { setupBusy = false }
             do {
-                if feed != .mach9, !(await SystemSetup.rosettaAvailable()) {
-                    throw RumError.message("This engine needs Rosetta 2 to translate Intel code on your Mac. Choose Set up Rosetta in Runtimes & setup, review Apple's license, then retry the engine download.")
-                }
+                guard feed.isSupported else { throw RumError.message("Rosetta-based engines are no longer supported.") }
                 let runtime = try await EngineInstaller.install(asset, feed: feed, into: support.appendingPathComponent("Engines"), allowUnverified: allowUnverified) { message, progress in
                     Task { @MainActor in self.setupMessage = message; self.setupProgress = progress }
                 }
@@ -826,7 +618,7 @@ final class LibraryStore: ObservableObject {
     func prepareVideoSupport() {
         guard !setupBusy else { return }
         setupBusy = true; setupMessage = "Preparing GStreamer and H.264 video playback…"; setupProgress = nil
-        let runtimes = catalog.runtimes.filter { $0.managedRoot != nil }
+        let runtimes = catalog.runtimes.filter { $0.managedRoot != nil && !$0.usesNativeARM64 }
         Task {
             defer { setupBusy = false }
             do {
@@ -857,18 +649,6 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func installRosetta() {
-        guard !setupBusy else { return }
-        setupBusy = true; setupMessage = "Installing Rosetta 2 using Apple's software updater…"; setupProgress = nil
-        Task {
-            defer { setupBusy = false }
-            do {
-                try await ProcessRunner.run(URL(fileURLWithPath: "/usr/sbin/softwareupdate"), ["--install-rosetta", "--agree-to-license"], directory: support, log: setupLog, label: "Rosetta setup")
-                guard await SystemSetup.rosettaAvailable() else { throw RumError.message("Rosetta is not available yet. Check the setup log and Apple's installation instructions.") }
-                setupMessage = "Rosetta 2 is ready. You can now download an engine."
-            } catch { setupMessage = "Rosetta setup needs attention"; self.error = error.localizedDescription }
-        }
-    }
 
     func installDependency(_ dependency: WindowsDependency, entry: ShotglassEntry) {
         perform(entry, message: "Installing \(dependency.title)… Complete any installer dialogs that open.") {
@@ -994,6 +774,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func create(name: String, runtime: Runtime, graphics: Graphics, parent: URL, dxvk: URL?) throws -> ShotglassEntry {
+        guard runtime.usesNativeARM64 else { throw RumError.message("Choose a native ARM64 engine to create a shotglass.") }
         let selectedDXVK = graphics == .dxvk ? (dxvk ?? runtime.dxvkPackage) : nil
         if graphics == .dxvk { try Wine.validateDXVK(selectedDXVK) }
         let shotglass = Shotglass(name: name.trimmingCharacters(in: .whitespacesAndNewlines), runtime: runtime, graphics: graphics, dxvkPackage: selectedDXVK)
@@ -1029,6 +810,9 @@ final class LibraryStore: ObservableObject {
     }
 
     func run(_ entry: ShotglassEntry, executable: URL, launchArguments: [String] = []) {
+        guard entry.shotglass.runtime.usesNativeARM64 else {
+            error = "This shotglass uses a retired Rosetta engine. Create a new shotglass with Mach9, Hadron or MetalSharp. Your existing files are preserved."; return
+        }
         guard entry.shotglass.initialized else { error = "Initialize this shotglass before running an application."; return }
         guard FileManager.default.isReadableFile(atPath: executable.path), ["exe", "msi"].contains(executable.pathExtension.lowercased()) else {
             error = "Select a readable Windows .exe or .msi file."; return
@@ -1190,6 +974,28 @@ final class LibraryStore: ObservableObject {
                 direct3D12: direct3D12, direct3D12Package: direct3D12Package, dxgiPackage: dxgiPackage,
                 vulkan: vulkan, openGL: openGL, openGLPackage: openGLPackage
             )
+            await MainActor.run { self.replaceEntry(updated) }
+        }
+    }
+
+    func changeNativeGraphicsSettings(_ entry: ShotglassEntry, d3d9: Mach9D3D9Backend, d3d12: Bool,
+                                      lane: MetalSharpLane, kosmic: Bool, zink: Bool) {
+        guard let engine = entry.shotglass.runtime.nativeEngine else { return }
+        perform(entry, message: "Saving graphics choices…", successMessage: "Graphics options saved.") {
+            if entry.engineChangePending { throw RumError.message("Restore the pending engine backup first.") }
+            if entry.shotglass.initialized { try await Wine.stopServer(entry) }
+            var updated = entry
+            if engine == .hadron {
+                updated.shotglass.hadronD3D9 = d3d9
+                updated.shotglass.hadronD3D12 = d3d12
+                if updated.shotglass.initialized { try NativeRuntimeSupport.prepareHadron(updated) }
+            } else {
+                guard !zink || kosmic else { throw RumError.message("Zink requires KosmicKrisp.") }
+                updated.shotglass.metalSharpLane = lane
+                updated.shotglass.metalSharpKosmicKrisp = kosmic
+                updated.shotglass.metalSharpZink = zink
+            }
+            try updated.shotglass.save(in: updated.folder)
             await MainActor.run { self.replaceEntry(updated) }
         }
     }

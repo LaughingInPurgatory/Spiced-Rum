@@ -262,7 +262,7 @@ final class ShotglassTests: XCTestCase {
         let barrel = asset(1, "barrel-wine-26.3.0.tar.xz", "https://github.com/MrTuNNe/Barrel/releases/download/wine-cx-26.3.0/barrel-wine-26.3.0.tar.xz", tag: "wine-cx-26.3.0")
         let unrelatedBarrel = asset(2, "Barrel-0.4.2.dmg", "https://github.com/MrTuNNe/Barrel/releases/download/v0.4.2/Barrel-0.4.2.dmg", tag: "v0.4.2")
         let barrelPage = EngineInstaller.releasePage([barrel, unrelatedBarrel], feed: .barrelWine, page: 1, link: nil)
-        XCTAssertEqual(barrelPage.assets.map(\.id), [1])
+        XCTAssertTrue(barrelPage.assets.isEmpty)
         XCTAssertEqual(barrel.installedName(in: .barrelWine), "Barrel Wine · CrossOver 26.3.0")
 
         let dxmt = asset(3, "dxmt-v0.80-builtin.tar.gz", "https://github.com/3Shain/dxmt/releases/download/v0.80/dxmt-v0.80-builtin.tar.gz", tag: "v0.80")
@@ -306,38 +306,12 @@ final class ShotglassTests: XCTestCase {
         XCTAssertEqual(EngineInstaller.newestBarrelTemplateAsset(in: [asset(3, "Template-1.0.9.tar.xz"), asset(4, "Template-1.0.10.tar.xz")])?.name, "Template-1.0.10.tar.xz")
     }
 
-    func testBarrelWineLauncherSetsRuntimeEnvironmentAfterRosettaStarts() throws {
-        let root = try fixture().appendingPathComponent("Barrel", isDirectory: true)
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("bin"), withIntermediateDirectories: true)
-        let frameworks = root.appendingPathComponent("support/Template-1.0.24.app/Contents/Frameworks", isDirectory: true)
-        try FileManager.default.createDirectory(at: frameworks, withIntermediateDirectories: true)
-        try Data("KosmicKrisp".utf8).write(to: frameworks.appendingPathComponent("libvulkan_kosmickrisp.dylib"))
-        let wine = try EngineInstaller.barrelWineLaunchers(in: root, templateName: "Template-1.0.24")
-        let script = try String(contentsOf: wine, encoding: .utf8)
-        XCTAssertTrue(script.contains("DYLD_FALLBACK_LIBRARY_PATH=\"$frameworks:$frameworks/GStreamer.framework/Libraries:/usr/lib\""))
-        XCTAssertTrue(script.contains("export VK_DRIVER_FILES=\"$engine_dir/barrel-vulkan-icd.json\""))
-        XCTAssertTrue(script.contains("export WINEMSYNC=1"))
-        XCTAssertTrue(script.contains("exec \"$engine_dir/bin/wine\" \"$@\""))
-
-        let moved = root.deletingLastPathComponent().appendingPathComponent("relocated Barrel")
-        try FileManager.default.moveItem(at: root, to: moved)
-        try EngineInstaller.writeBarrelVulkanManifest(in: moved, templateName: "Template-1.0.24")
-        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: moved.appendingPathComponent("barrel-vulkan-icd.json"))) as? [String: Any])
-        let icd = try XCTUnwrap(manifest["ICD"] as? [String: String])
-        XCTAssertEqual(icd["library_path"], moved.appendingPathComponent("support/Template-1.0.24.app/Contents/Frameworks/libvulkan_kosmickrisp.dylib").path)
-
-        let relocatedWine = moved.appendingPathComponent("spiced-rum-barrel-launchers/wine")
-        var engine = Runtime(name: "Barrel Wine", executable: relocatedWine, useRosetta: true, d3dMetal: false, dxmt: true, version: "Wine")
-        engine.managedRoot = moved
-        try Data("{}".utf8).write(to: moved.appendingPathComponent("barrel-wine.json"))
-        let entry = try ShotglassFiles.create(Shotglass(name: "Barrel", runtime: engine, graphics: .dxmt), parent: moved.appendingPathComponent("shotglasses"))
-        XCTAssertEqual(Wine.environment(for: entry)["WINEMSYNC"], "1")
-        XCTAssertEqual(Wine.environment(for: entry)["WINEBOOT_HIDE_DIALOG"], "1")
-        XCTAssertEqual(Wine.environment(for: entry)["ROSETTA_ADVERTISE_AVX"], "1")
-        let (binary, arguments) = Wine.command(runtime: engine, arguments: ["--version"])
-        XCTAssertEqual(binary.path, "/usr/bin/arch")
-        XCTAssertEqual(arguments, ["-x86_64", relocatedWine.path, "--version"])
-        XCTAssertTrue(Wine.environment(for: entry)["PATH"]?.contains(moved.appendingPathComponent("bin").path) == true)
+    func testOnlyNativeEngineFeedsAreAvailable() async throws {
+        XCTAssertEqual(EngineFeed.allCases, [.mach9, .hadron, .metalSharp])
+        do {
+            _ = try await EngineInstaller.releases(.wineHQ)
+            XCTFail("Retired engines must not be downloaded")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Rosetta")) }
     }
 
     func testFailedEngineInstallLogIsPreservedForReview() throws {
@@ -385,11 +359,13 @@ final class ShotglassTests: XCTestCase {
 
     func testProcessLogsAndFailureRecovery() async throws {
         let root = try fixture()
-        let entry = try ShotglassFiles.create(Shotglass(name: "Process", runtime: runtime(), graphics: .wine), parent: root)
-        try await Wine.execute(runtime: runtime(), arguments: ["a path with spaces"], environment: Wine.environment(for: entry), directory: root, log: entry.log)
+        var native = runtime(); native.nativeEngine = .metalSharp
+        var failing = runtime(URL(fileURLWithPath: "/usr/bin/false")); failing.nativeEngine = .metalSharp
+        let entry = try ShotglassFiles.create(Shotglass(name: "Process", runtime: native, graphics: .wine), parent: root)
+        try await Wine.execute(runtime: native, arguments: ["a path with spaces"], environment: Wine.environment(for: entry), directory: root, log: entry.log)
         XCTAssertTrue(try String(contentsOf: entry.log).contains("a path with spaces"))
         do {
-            try await Wine.execute(runtime: runtime(URL(fileURLWithPath: "/usr/bin/false")), arguments: [], environment: Wine.environment(for: entry), directory: root, log: entry.log)
+            try await Wine.execute(runtime: failing, arguments: [], environment: Wine.environment(for: entry), directory: root, log: entry.log)
             XCTFail("Nonzero exits must fail")
         } catch { XCTAssertTrue(error.localizedDescription.contains("code 1")) }
         do { _ = try await Wine.initialize(entry, dxvk: nil); XCTFail("A successful process without a prefix must not mark a shotglass ready") }
@@ -418,30 +394,6 @@ final class ShotglassTests: XCTestCase {
         XCTAssertFalse(lines.contains { $0.contains(other.prefix.path) })
     }
 
-    func testOptionalRealWineX64Smoke() async throws {
-        guard let path = ProcessInfo.processInfo.environment["SPICED_RUM_TEST_WINE"] else {
-            throw XCTSkip("Set SPICED_RUM_TEST_WINE to a complete macOS Wine runtime to test a real x64 prefix.")
-        }
-        let root = try fixture()
-        let engine = Runtime(name: "Integration Wine", executable: URL(fileURLWithPath: path), useRosetta: true, d3dMetal: false, version: "")
-        let version = try await Wine.probe(engine)
-        XCTAssertTrue(version.lowercased().contains("wine"))
-        let entry = try ShotglassFiles.create(Shotglass(name: "x64 Smoke", runtime: engine, graphics: .wine), parent: root)
-        let ready: ShotglassEntry
-        do { ready = try await Wine.initialize(entry, dxvk: nil) }
-        catch { XCTFail((try? String(contentsOf: entry.log)) ?? error.localizedDescription); throw error }
-        XCTAssertTrue(ready.shotglass.initialized)
-        try await Wine.execute(runtime: engine, arguments: ["cmd", "/c", "echo", "SPICED_RUM_X64_OK"], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log)
-        let lines = try String(contentsOf: ready.log).components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        XCTAssertTrue(lines.contains("SPICED_RUM_X64_OK"))
-        XCTAssertTrue(try String(contentsOf: ready.prefix.appendingPathComponent("system.reg")).contains("#arch=win64"))
-        if ProcessInfo.processInfo.environment["SPICED_RUM_TEST_COMPONENTS"] == "1" {
-            let dependency = try XCTUnwrap(Dependencies.recommended.first { $0.rawValue == "d3dcompiler_47" })
-            try await Dependencies.install(dependency, in: ready)
-            try EngineInstaller.verify(ready.prefix.appendingPathComponent("drive_c/windows/system32/d3dcompiler_47.dll"), digest: "sha256:4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3")
-        }
-        try await Wine.execute(runtime: engine, arguments: ["wineboot", "--shutdown", "--force", "--kill"], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log)
-    }
 
     func testEngineDownloadTrustChecks() throws {
         let folder = try fixture()
@@ -456,34 +408,7 @@ final class ShotglassTests: XCTestCase {
         XCTAssertThrowsError(try EngineInstaller.validateArchivePaths("wine/../../escape\n"))
     }
 
-    func testOptionalEngineDownloadAndSetup() async throws {
-        guard ProcessInfo.processInfo.environment["SPICED_RUM_TEST_DOWNLOADS"] == "1" else {
-            throw XCTSkip("Set SPICED_RUM_TEST_DOWNLOADS=1 to verify a real official engine download, graphics setup and x64 startup.")
-        }
-        let assets = try await EngineInstaller.releases(.wineHQ).assets
-        let asset = try XCTUnwrap(assets.first { $0.name.contains("wine-staging") && $0.verifiedDownload })
-        let runtime = try await EngineInstaller.install(asset, feed: .wineHQ, into: fixture()) { _, _ in }
-        XCTAssertNotNil(runtime.dxvkPackage)
-        XCTAssertEqual(runtime.defaultGraphics, .dxvk)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: runtime.executable.path))
-        try Wine.validateDXVK(runtime.dxvkPackage)
-    }
 
-    func testOptionalBarrelWineDownloadAndSetup() async throws {
-        guard ProcessInfo.processInfo.environment["SPICED_RUM_TEST_BARREL"] == "1" else {
-            throw XCTSkip("Set SPICED_RUM_TEST_BARREL=1 to verify the official Barrel engine, support libraries, Vulkan driver and Windows x64 startup.")
-        }
-        let assets = try await EngineInstaller.releases(.barrelWine).assets
-        let asset = try XCTUnwrap(assets.first(where: \.verifiedDownload))
-        let engines = try fixture()
-        let runtime = try await EngineInstaller.install(asset, feed: .barrelWine, into: engines) { _, _ in }
-        XCTAssertTrue(runtime.dxmt)
-        XCTAssertEqual(runtime.defaultGraphics, .dxmt)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: runtime.executable.path))
-        let manifest = try XCTUnwrap(runtime.managedRoot?.appendingPathComponent("barrel-vulkan-icd.json"))
-        let icd = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])?["ICD"] as? [String: String])
-        XCTAssertTrue(icd["library_path"]?.hasSuffix("libvulkan_kosmickrisp.dylib") == true)
-    }
 
     func testSikarugirLibrariesStayPortableAndPreserveEngineFiles() async throws {
         let root = try fixture()
@@ -525,17 +450,17 @@ final class ShotglassTests: XCTestCase {
         }
     }
 
-    func testReleaseAssetsAreSortedByUploadDate() throws {
+    func testNativeReleaseAssetsAreSortedByUploadDate() throws {
         let data = Data("""
         [
-          {"id":1,"name":"WS11Wine10.0_3.tar.xz","size":100,"created_at":"2025-08-21T12:30:35Z","browser_download_url":"https://github.com/old"},
-          {"id":2,"name":"WS12WineSikarugir11.0_1.tar.xz","size":100,"created_at":"2026-10-17T12:00:00Z","browser_download_url":"https://github.com/new"}
+          {"id":1,"name":"Hadron-0.4.1.dmg","size":100,"created_at":"2025-08-21T12:30:35Z","browser_download_url":"https://github.com/old"},
+          {"id":2,"name":"Hadron-0.4.2.dmg","size":100,"created_at":"2026-10-17T12:00:00Z","browser_download_url":"https://github.com/new"},
+          {"id":3,"name":"notes.txt","size":100,"browser_download_url":"https://github.com/notes"}
         ]
         """.utf8)
         let assets = try JSONDecoder().decode([EngineAsset].self, from: data)
-        XCTAssertEqual(EngineInstaller.releasePage(assets, page: 1, link: nil).assets.map(\.id), [2, 1])
-        XCTAssertTrue(assets[1].requiresSikarugirLauncher)
-        XCTAssertFalse(assets[0].requiresSikarugirLauncher)
+        XCTAssertEqual(EngineInstaller.releasePage(assets, feed: .hadron, page: 1, link: nil).assets.map(\.id), [2, 1])
+        XCTAssertTrue(EngineInstaller.releasePage(assets, feed: .wineHQ, page: 1, link: nil).assets.isEmpty)
     }
 
     func testEngineRelocationKeepsWhiskyBinLauncherSymlinks() throws {
@@ -607,34 +532,10 @@ final class ShotglassTests: XCTestCase {
         XCTAssertTrue(whisky.requiresAppleGPTKPayload)
 
         let page = EngineInstaller.releasePage([whisky, unrelated], feed: .whisky, page: 1, link: nil)
-        XCTAssertEqual(page.assets.map(\.id), [10])
+        XCTAssertTrue(page.assets.isEmpty)
     }
 
-    func testOptionalSikarugirDownloadAndSetup() async throws {
-        guard let requested = ProcessInfo.processInfo.environment["SPICED_RUM_TEST_SIKARUGIR"] else {
-            throw XCTSkip("Set SPICED_RUM_TEST_SIKARUGIR to an engine archive name to test its real download, support libraries and Windows x64 startup.")
-        }
-        let assets = try await EngineInstaller.releases(.sikarugir).assets
-        let asset = try XCTUnwrap(assets.first { $0.name == requested })
-        let runtime = try await EngineInstaller.install(asset, feed: .sikarugir, into: fixture()) { message, _ in print(message) }
-        XCTAssertEqual(runtime.defaultGraphics, .wine)
-        let engine = runtime.executable.deletingLastPathComponent().deletingLastPathComponent()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: engine.appendingPathComponent("lib/libinotify.0.dylib").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: engine.appendingPathComponent("support/download-receipt.json").path))
-    }
 
-    func testOptionalWhiskyCommunityRuntimeDownloadAndSetup() async throws {
-        guard let requested = ProcessInfo.processInfo.environment["SPICED_RUM_TEST_WHISKY"] else {
-            throw XCTSkip("Set SPICED_RUM_TEST_WHISKY to a Whisky Wine Libraries release tag to verify its real download, checksum and Windows x64 startup.")
-        }
-        let assets = try await EngineInstaller.releases(.whisky).assets
-        let asset = try XCTUnwrap(assets.first { $0.releaseTag == requested && $0.verifiedDownload })
-        let runtime = try await EngineInstaller.install(asset, feed: .whisky, into: fixture()) { message, _ in print(message) }
-        XCTAssertTrue(runtime.name.contains(requested))
-        XCTAssertTrue(runtime.version.lowercased().contains("wine"))
-        XCTAssertNotNil(runtime.dxvkPackage)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: runtime.managedRoot!.appendingPathComponent("download-receipt.json").path))
-    }
 
     func testMediaPluginPathsAndLaunchArguments() async throws {
         let root = try fixture()
@@ -654,62 +555,5 @@ final class ShotglassTests: XCTestCase {
         XCTAssertEqual(output, "a name; literal $value")
     }
 
-    func testOptionalH264DecodeAndWineStaging() async throws {
-        let settings = ProcessInfo.processInfo.environment
-        guard let wine = settings["SPICED_RUM_TEST_WINE"],
-              settings["SPICED_RUM_TEST_GSTREAMER_PACKAGE"] != nil || settings["SPICED_RUM_TEST_GSTREAMER_FRAMEWORK"] != nil else {
-            throw XCTSkip("Set SPICED_RUM_TEST_WINE and either SPICED_RUM_TEST_GSTREAMER_PACKAGE or SPICED_RUM_TEST_GSTREAMER_FRAMEWORK to verify native decoding and Windows H.264 decoder creation.")
-        }
-        let root = try fixture()
-        let media = root.appendingPathComponent("media")
-        let framework = media.appendingPathComponent("GStreamer.framework")
-        if let package = settings["SPICED_RUM_TEST_GSTREAMER_PACKAGE"] {
-            let archive = URL(fileURLWithPath: package)
-            try EngineInstaller.verify(archive, digest: MediaSupport.digest)
-            let expanded = root.appendingPathComponent("expanded")
-            _ = try await ProcessRunner.capture(URL(fileURLWithPath: "/usr/sbin/pkgutil"), ["--expand-full", archive.path, expanded.path])
-            try await MediaSupport.assemble(from: expanded, framework: framework)
-        } else {
-            _ = try await ProcessRunner.capture(URL(fileURLWithPath: "/usr/bin/ditto"), [settings["SPICED_RUM_TEST_GSTREAMER_FRAMEWORK"]!, framework.path])
-        }
-        try await MediaSupport.validateH264(framework: framework, log: media.appendingPathComponent("h264.log"), rosetta: true)
-        var engine = Runtime(name: "Wine Staging media test", executable: URL(fileURLWithPath: wine), useRosetta: true, d3dMetal: false, version: "")
-        engine.managedRoot = root
-        let entry = try ShotglassFiles.create(Shotglass(name: "Media test", runtime: engine, graphics: .wine), parent: root)
-        do {
-            let ready = try await Wine.initialize(entry, dxvk: nil)
-            try await Wine.execute(runtime: engine, arguments: ["cmd", "/c", "echo", "SPICED_RUM_MEDIA_OK"], environment: Wine.environment(for: ready), directory: ready.folder, log: ready.log)
-            XCTAssertTrue(try String(contentsOf: ready.log).contains("SPICED_RUM_MEDIA_OK"))
-            let mono = URL(fileURLWithPath: wine).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("share/wine/mono")
-            let compiler = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: mono, includingPropertiesForKeys: nil)
-                .map { $0.appendingPathComponent("lib/mono/4.5/csc.exe") }.first { FileManager.default.fileExists(atPath: $0.path) })
-            let source = root.appendingPathComponent("DecoderProbe.cs")
-            try """
-            using System;
-            using System.Runtime.InteropServices;
-            class DecoderProbe {
-                [DllImport("ole32.dll")] static extern int CoInitializeEx(IntPtr p, uint flags);
-                [DllImport("ole32.dll")] static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context, ref Guid iid, out IntPtr result);
-                static int Main() {
-                    CoInitializeEx(IntPtr.Zero, 0);
-                    Guid clsid = new Guid("62ce7e72-4c71-4d20-b15d-452831a87d9d");
-                    Guid iid = new Guid("00000000-0000-0000-C000-000000000046");
-                    IntPtr decoder;
-                    int status = CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out decoder);
-                    if (status < 0) { Console.WriteLine("H264_HRESULT=0x{0:X8}", status); return 1; }
-                    Marshal.Release(decoder);
-                    Console.WriteLine("SPICED_RUM_H264_DECODER_OK={0}", IntPtr.Size * 8);
-                    return 0;
-                }
-            }
-            """.write(to: source, atomically: true, encoding: .utf8)
-            func windows(_ file: URL) -> String { "Z:" + file.path.replacingOccurrences(of: "/", with: "\\") }
-            let output = root.appendingPathComponent("DecoderProbe-x64.exe")
-            try await Wine.execute(runtime: engine, arguments: [compiler.path, "/nologo", "/platform:x64", "/out:" + windows(output), windows(source)], environment: Wine.environment(for: ready), directory: root, log: ready.log, timeout: 120)
-            try await Wine.execute(runtime: engine, arguments: [output.path], environment: Wine.environment(for: ready), directory: root, log: ready.log, timeout: 240)
-            let lines = try String(contentsOf: ready.log).components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            XCTAssertTrue(lines.contains("SPICED_RUM_H264_DECODER_OK=64"))
-            try await Wine.stopServer(ready)
-        } catch { try? await Wine.stopServer(entry); throw error }
-    }
+
 }

@@ -5,13 +5,12 @@ import SpicedRumCore
 struct EngineDownloadView: View {
     @EnvironmentObject var store: LibraryStore
     @Environment(\.dismiss) var dismiss
-    @State private var feed: EngineFeed = .wineHQ
+    @State private var feed: EngineFeed = .mach9
     @State private var assets: [EngineAsset] = []
     @State private var loading = true
     @State private var error: String?
     @State private var filter = ""
     @State private var nextPage: Int?
-    @State private var legacyAsset: EngineAsset?
     @State private var enginePendingRemoval: Runtime?
     @State private var engineRemovalDescription = ""
     @State private var generation = UUID()
@@ -19,31 +18,15 @@ struct EngineDownloadView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Download an engine").font(.title2.weight(.semibold))
-            Text("Start with Wine Staging for most games. Spiced-Rum downloads the complete macOS engine, sets up available graphics components, and tests a Windows x64 environment before adding it.")
+            Text("Choose a native ARM64 engine. Spiced-Rum downloads its bundled components and checks Windows x64 and 32-bit support before adding it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Engine source", selection: $feed) { ForEach(EngineFeed.allCases) { Text($0.rawValue).tag($0) } }.disabled(store.setupBusy)
-            if feed == .whisky {
-                Text("This downloads the Wine Libraries runtime from the active Whisky community fork, not the Whisky app. Releases refresh from GitHub and install side by side. GPTK-capable releases need Apple's evaluation payload; Spiced-Rum finds and mounts its downloaded disk image or reuses an already installed GPTK payload, then keeps Apple's license files with the engine. These runtimes require macOS 15 or later.")
+            if let native = feed.nativeEngine {
+                Text("\(native.title) runs Wine on Apple Silicon with FEX for Windows x86 and x64. Spiced-Rum keeps the publisher's signed loader and bundled graphics together. This build requires macOS 27 or later.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 15 {
-                    Text("This Mac is running an older macOS version; Whisky community runtimes cannot be installed here.")
-                        .font(.caption).foregroundStyle(.orange)
+                if !Mach9RuntimeSupport.hostSupportsMach9(minimumMacOS: "27.0") {
+                    Text("This Mac does not meet the macOS 27 minimum.").font(.caption).foregroundStyle(.orange)
                 }
-            }
-            if feed == .heroicGPTK {
-                Text("These are the macOS Apple Silicon GPTK builds Heroic downloads from Gcenx. They include D3DMetal and Apple's license files; Spiced-Rum keeps the full package together. This release stream may be older than Apple's latest toolkit, which remains available in the Apple Game Porting Toolkit setup section.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if feed == .wineCrossover {
-                Text("Heroic mirrors the latest Gcenx Wine-Crossover build for a small number of games that need it. The upstream project is no longer maintained, so try Wine Staging or GPTK first. This is not the paid CodeWeavers CrossOver app.")
-                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
-            if feed == .sikarugir {
-                Text("Spiced-Rum automatically prepares support libraries for standalone-compatible builds. Wine 11 requires Sikarugir's own launcher and is currently unavailable here. Supported builds start with Wine default graphics; optional wrapper renderers are not enabled. Newest uploads appear first.").font(.caption).foregroundStyle(.secondary)
-            }
-            if feed == .barrelWine {
-                Text("Barrel Wine is built from CrossOver Wine sources for Apple Silicon and macOS 14+. Spiced-Rum installs its matching macOS support libraries and the latest official DXMT builtin automatically. You can keep older and newer DXMT versions side by side and switch them in Runtimes & setup.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if feed == .mach9 {
                 Text("Mach9 is a separate native ARM64 Wine + FEX engine. It keeps its signed loader intact and includes its own mtld3d, DXMT, VKD3D-Proton, KosmicKrisp and Zink graphics stack. Spiced-Rum installs only the macOS ARM64 runtime archive and verifies both GitHub's SHA-256 and the signed FEX loader. Releases may require a newer macOS version.")
@@ -67,13 +50,7 @@ struct EngineDownloadView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(asset.displayName(in: feed)).fontWeight(.medium).lineLimit(2)
-                                    if feed == .whisky, let tag = asset.releaseTag { Text("Runtime release \(tag) · \(asset.name)").font(.caption).foregroundStyle(.secondary) }
-                                    if feed == .barrelWine, let tag = asset.releaseTag { Text("Wine build \(tag) · support libraries and latest DXMT set up automatically").font(.caption).foregroundStyle(.secondary) }
                                     if feed == .mach9, let tag = asset.releaseTag { Text("Mach9 runtime \(tag) · signed loader and bundled graphics stay intact").font(.caption).foregroundStyle(.secondary) }
-                                    if asset.id == assets.first(where: { $0.name.contains("wine-staging") && $0.verifiedDownload })?.id { Text("Recommended starting point").font(.caption).foregroundStyle(.orange) }
-                                    if asset.requiresSikarugirLauncher { Text("Requires Sikarugir's launcher · not yet supported").font(.caption).foregroundStyle(.orange) }
-                                    if feed == .whisky && asset.requiresAppleGPTKPayload { Text("GPTK-capable · Apple's evaluation payload is attached automatically during install").font(.caption).foregroundStyle(.orange) }
-                                    if asset.reportsSteamLoginIssue { Text("Preview caveat: this release reports that Steam login can stall. Keep another engine for Steam.").font(.caption).foregroundStyle(.orange) }
                                     Text("\(ByteCountFormatter.string(fromByteCount: asset.size, countStyle: .file)) · \(asset.verifiedDownload ? "SHA-256 verified download" : "Publisher checksum unavailable")")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
@@ -99,7 +76,7 @@ struct EngineDownloadView: View {
                 }
             }
             if !store.setupBusy, let error = store.error { ScrollView { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }.frame(maxHeight: 100) }
-            Text("Older and newer engines install side by side. Existing shotglasses keep their engine until you choose Change engine. Spiced-Rum attaches Apple's matching evaluation payload to GPTK-capable Whisky releases; the Heroic GPTK builds already include their matching graphics files.").font(.caption).foregroundStyle(.secondary)
+            Text("Older and newer versions install side by side. Existing shotglasses keep their engine until you choose Change engine.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Refresh newest releases") { Task { await load() } }.disabled(loading || store.setupBusy)
                 Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(store.setupBusy)
@@ -107,12 +84,6 @@ struct EngineDownloadView: View {
         }.padding(28).frame(width: 680)
         .task(id: feed) { await load() }
         .interactiveDismissDisabled(store.setupBusy)
-        .confirmationDialog("Install a release without a publisher checksum?", isPresented: Binding(get: { legacyAsset != nil }, set: { if !$0 { legacyAsset = nil } }), titleVisibility: .visible) {
-            if let asset = legacyAsset { Button("Install from publisher") { store.installEngine(asset, feed: feed, allowUnverified: true); legacyAsset = nil } }
-            Button("Cancel", role: .cancel) { legacyAsset = nil }
-        } message: {
-            Text("This older download comes from the selected publisher's HTTPS release page, but has no published SHA-256 checksum. Spiced-Rum can record its checksum and test Windows startup, but cannot verify it against a publisher checksum. Install only if you trust this release.")
-        }
         .confirmationDialog("Remove this engine?", isPresented: Binding(
             get: { enginePendingRemoval != nil },
             set: { if !$0 { enginePendingRemoval = nil } }
@@ -148,6 +119,10 @@ struct EngineDownloadView: View {
                 Button("Remove…") { requestEngineRemoval(runtime) }
                     .disabled(store.setupBusy || !store.storageAvailable)
             }
+        } else if feed.nativeEngine != nil && !Mach9RuntimeSupport.hostSupportsMach9(minimumMacOS: "27.0") {
+            Label("Requires macOS 27", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+        } else if feed.nativeEngine != nil && !asset.verifiedDownload {
+            Label("SHA-256 unavailable", systemImage: "xmark.shield").font(.caption).foregroundStyle(.orange)
         } else if feed == .mach9 && !Mach9RuntimeSupport.hostSupportsMach9(minimumMacOS: requiredMach9MacOS) {
             Label("Requires macOS \(requiredMach9MacOS)", systemImage: "exclamationmark.circle")
                 .font(.caption).foregroundStyle(.orange)
@@ -155,11 +130,9 @@ struct EngineDownloadView: View {
             Label("SHA-256 unavailable", systemImage: "xmark.shield")
                 .font(.caption).foregroundStyle(.orange)
         } else {
-            Button(asset.verifiedDownload ? "Install & set up" : "Install legacy download…") {
-                if asset.verifiedDownload { store.installEngine(asset, feed: feed) }
-                else { legacyAsset = asset }
-            }.disabled(store.setupBusy || asset.requiresSikarugirLauncher
-                       || (feed == .whisky && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 15)
+            Button("Install & set up") {
+                store.installEngine(asset, feed: feed)
+            }.disabled(store.setupBusy || (feed.nativeEngine != nil && !Mach9RuntimeSupport.hostSupportsMach9(minimumMacOS: "27.0"))
                        || (feed == .mach9 && !Mach9RuntimeSupport.hostSupportsMach9(minimumMacOS: requiredMach9MacOS)))
         }
     }
@@ -188,27 +161,6 @@ struct EngineDownloadView: View {
         }
         catch { guard requestedFeed == feed, generation == requestGeneration, !Task.isCancelled else { return }; self.error = error.localizedDescription }
         loading = false
-    }
-}
-
-struct RosettaSetupView: View {
-    @EnvironmentObject var store: LibraryStore
-    @Environment(\.dismiss) var dismiss
-    @State private var agreed = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Set up Rosetta 2").font(.title2.weight(.semibold))
-            Text("The downloadable Wine engines contain Intel code. Apple's Rosetta 2 translates that code for your Apple Silicon Mac. Spiced-Rum will use Apple's software updater to install it.")
-            Text("Apple requires acceptance of its license. Review the terms before continuing. The installer may require administrator authorization or an internet connection.").foregroundStyle(.secondary)
-            Link("Apple software license agreements ↗", destination: URL(string: "https://www.apple.com/legal/sla/")!)
-            Link("Apple's Rosetta installation guide ↗", destination: URL(string: "https://support.apple.com/en-us/102527")!)
-            Toggle("I have reviewed and agree to Apple's Rosetta 2 license terms", isOn: $agreed)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Install Rosetta 2") { store.installRosetta(); dismiss() }.buttonStyle(PrimaryButtonStyle()).disabled(!agreed || store.setupBusy)
-            }
-        }.padding(28).frame(width: 560)
     }
 }
 

@@ -150,6 +150,11 @@ public enum ShotglassEngines {
         restored.shotglass.direct3D12 = backup.shotglass.direct3D12
         restored.shotglass.vulkan = backup.shotglass.vulkan
         restored.shotglass.openGL = backup.shotglass.openGL
+        restored.shotglass.hadronD3D9 = backup.shotglass.hadronD3D9
+        restored.shotglass.hadronD3D12 = backup.shotglass.hadronD3D12
+        restored.shotglass.metalSharpLane = backup.shotglass.metalSharpLane
+        restored.shotglass.metalSharpKosmicKrisp = backup.shotglass.metalSharpKosmicKrisp
+        restored.shotglass.metalSharpZink = backup.shotglass.metalSharpZink
         restored.shotglass.mach9D3D9 = backup.shotglass.mach9D3D9
         restored.shotglass.mach9DXGI = backup.shotglass.mach9DXGI
         restored.shotglass.mach9OpenGL = backup.shotglass.mach9OpenGL
@@ -189,11 +194,20 @@ public enum ShotglassEngines {
     public static func change(_ entry: ShotglassEntry, to runtime: Runtime, status: @escaping @Sendable (String) -> Void = { _ in }) async throws -> ShotglassEntry {
         guard !entry.engineChangePending else { throw RumError.message("Restore the interrupted engine change before switching again.") }
         guard runtime.id != entry.shotglass.runtime.id else { return entry }
+        if entry.shotglass.initialized {
+            // Wine's native ARM64 and x86_64 prefixes cannot be upgraded in place.
+            let oldNative = entry.shotglass.runtime.usesNativeARM64
+            guard oldNative == runtime.usesNativeARM64 else {
+                throw RumError.message("These engines use different Windows prefix architectures. Create a new shotglass with the selected engine and reinstall your apps there. The existing shotglass is unchanged.")
+            }
+        }
         status("Checking the selected engine…")
         _ = try await Wine.probe(runtime)
         if runtime.defaultGraphics == .dxvk { try Wine.validateDXVK(runtime.dxvkPackage) }
         var changed = entry
         changed.shotglass.runtime = runtime; changed.shotglass.graphics = runtime.defaultGraphics
+        changed.shotglass.hadronD3D9 = nil; changed.shotglass.hadronD3D12 = nil
+        changed.shotglass.metalSharpLane = nil; changed.shotglass.metalSharpKosmicKrisp = nil; changed.shotglass.metalSharpZink = nil
         changed.shotglass.dxvkPackage = nil
         changed.shotglass.direct3D9 = .wine; changed.shotglass.mtld3dPackage = nil
         changed.shotglass.direct3D12 = .wine; changed.shotglass.vkd3dProtonPackage = nil
@@ -212,6 +226,7 @@ public enum ShotglassEngines {
         let marker = entry.folder.appendingPathComponent("engine-change.json")
         try JSONEncoder().encode(PendingChange(backupID: backup.id, runtime: runtime)).write(to: marker, options: .atomic)
         do {
+            if entry.shotglass.runtime.nativeEngine == .hadron { try NativeRuntimeSupport.restoreHadron(entry) }
             if entry.shotglass.graphics == .dxvk { try Wine.removeDXVK(from: entry.prefix) }
             if entry.shotglass.direct3D9 == .mtld3d { try Wine.removeMTLD3D(from: entry.prefix) }
             if entry.shotglass.direct3D12 == .vkd3dProton { try Wine.removeVKD3DProton(from: entry.prefix) }
